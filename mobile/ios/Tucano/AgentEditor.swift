@@ -394,6 +394,10 @@ struct DraftCard: View {
             }
             .font(.caption).foregroundStyle(Theme.text2)
             if let r = draft.reason, !r.isEmpty { Text(r).font(.caption).foregroundStyle(Theme.text3) }
+            if let max = draft.maxRoutines { Text("Máximo de rotinas: \(max)").font(.caption) }
+            if let rehearsal = draft.rehearsal {
+                DisclosureGroup("Ensaio (nada foi enviado)") { Text(rehearsal).font(.callout) }
+            }
             if let t = draft.task, !t.isEmpty { Text("Primeira tarefa: “\(t)”").font(.caption).foregroundStyle(Theme.text3) }
             if let error { Text(error).font(.caption).foregroundStyle(Theme.danger) }
             if draft.state == "created" {
@@ -402,18 +406,30 @@ struct DraftCard: View {
                     Spacer()
                     if let created { Button("Abrir conversa") { Task { if let c = await store.dm(with: created) { store.go(.chat(c)) } } }.font(.subheadline.weight(.semibold)) }
                 }
+                if draft.auto { Text("Aplicado automaticamente").font(.caption).foregroundStyle(Theme.text2) }
+                if store.isAdmin && draft.undo?.available() == true {
+                    Button("Desfazer", systemImage: "arrow.uturn.backward") { Task { await settle(undo: true) } }.buttonStyle(.bordered)
+                }
+            } else if draft.state == "undone" {
+                Pill(text: String(localized: "Desfeito"))
             } else if draft.state == "dismissed" {
                 Pill(text: String(localized: "descartado"))
+            } else if draft.state != nil {
+                FullAppDecision()
             } else if replaced {
                 Text("Trocada por uma proposta mais nova.").font(.caption).foregroundStyle(Theme.text3)
-            } else {
+            } else if message.run?.isWorking != true {
+                if !store.isAdmin { Text("Só um admin pode criar este agente.").font(.caption).foregroundStyle(Theme.text2) }
                 HStack(spacing: 10) {
-                    Button { Task { await store.dismissDraft(message.id) } } label: { Text("Descartar").frame(maxWidth: .infinity) }.buttonStyle(.bordered)
-                    Button { Task { await create() } } label: { Text("Criar \(draft.name)").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
+                    Button { Task { await settle(undo: false) } } label: { Text("Descartar").frame(maxWidth: .infinity) }.buttonStyle(.bordered)
+                    if store.isAdmin {
+                        Button { Task { await create() } } label: { Text("Criar \(draft.name)").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
+                    }
                 }
-                .controlSize(.large).disabled(busy)
+                .controlSize(.large)
             }
         }
+        .disabled(busy || store.decidingProposals.contains(message.id))
         .padding(16)
         .background(Theme.panel, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Theme.accent.opacity(0.5), lineWidth: 1.5))
@@ -428,8 +444,21 @@ struct DraftCard: View {
         }.joined(separator: ", ")
     }
 
-    private func create() async {
+    private func settle(undo: Bool) async {
+        guard !busy else { return }
         busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            if undo { try await store.changeProposal(message.id, .undoDraft) }
+            else { try await store.dismissDraft(message.id) }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func create() async {
+        guard !busy, store.isAdmin else { return }
+        busy = true
+        error = nil
         defer { busy = false }
         do {
             guard let c = try await store.createFromDraft(message.id) else { return }

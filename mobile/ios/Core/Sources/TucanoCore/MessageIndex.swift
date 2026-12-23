@@ -27,7 +27,8 @@ public struct MessageIndex {
         if m.run?.isWorking == true { active.insert(m.id) }
     }
 
-    public mutating func put(_ m: Message) {
+    public mutating func put(_ incoming: Message) {
+        let m = incoming.keepingDecisions(from: messages[incoming.id])
         guard let old = messages.updateValue(m, forKey: m.id) else { append(m); return }
         // A correction can move a reply or change which message is newest.
         if old.conversationId != m.conversationId || old.threadId != m.threadId || old.at != m.at {
