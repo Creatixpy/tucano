@@ -49,6 +49,13 @@ extension Approval {
         !["open_pr", "composio_remote_workbench", "composio_remote_bash_tool", "node_approved"].contains(tool.lowercased())
     }
 
+    /// A requester may approve their own action without being allowed to change the agent's rules.
+    public func canRemember(viewer: Person?, owner: Person?, at date: Date = .now) -> Bool {
+        guard mayRemember, let viewer else { return false }
+        if viewer.isAdmin || owner?.id == viewer.id { return true }
+        return !viewer.restricted && owner?.covering(now: date) == viewer.id
+    }
+
     public func isOpen(at date: Date = .now) -> Bool {
         !id.isEmpty && isPending && (expiresAt == 0 || expiresAt > date.timeIntervalSince1970 * 1000)
     }
@@ -110,6 +117,23 @@ public struct ProposalAddress: Hashable, Sendable {
         self.messageId = messageId
         self.index = index
         card = proposal.id ?? proposal.key
+    }
+}
+
+/// The RPC uses an index, so check that it still refers to what the person reviewed.
+/// In the admin inbox only the forwarded card is visible, never the rest of its reply.
+public enum ReviewedCards: Sendable {
+    case reply(Run)
+    case inbox(Int, Proposal)
+
+    public func current(_ messageId: String, messages: [String: Message], inbox: [InboxProposal]) -> Bool {
+        switch self {
+        case .reply(let seen):
+            guard let live = messages[messageId]?.run, !live.isWorking else { return false }
+            return live.proposals == seen.proposals && live.agentDraft == seen.agentDraft
+        case .inbox(let index, let card):
+            return inbox.contains { $0.messageId == messageId && $0.index == index && $0.proposal == card }
+        }
     }
 }
 

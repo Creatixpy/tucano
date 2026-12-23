@@ -390,7 +390,7 @@ struct DraftCard: View {
             VStack(alignment: .leading, spacing: 5) {
                 Label("\(Models.label(draft.modelId)) · \(Models.efforts.first { $0.id == draft.effort }?.label ?? draft.effort)", systemImage: "sparkles")
                 Label(draft.web ? "Web ligada" : "Sem web", systemImage: "globe")
-                Label(access.isEmpty ? String(localized: "Sem conectores") : access, systemImage: "puzzlepiece.extension")
+                Label(store.proposedAccess(draft.grants), systemImage: "puzzlepiece.extension")
             }
             .font(.caption).foregroundStyle(Theme.text2)
             if let r = draft.reason, !r.isEmpty { Text(r).font(.caption).foregroundStyle(Theme.text3) }
@@ -440,30 +440,24 @@ struct DraftCard: View {
 
     private var eye: some View { RoundedRectangle(cornerRadius: 3, style: .continuous).fill(.white).frame(width: 6, height: 10) }
 
-    private var access: String {
-        draft.grants.compactMap { id, level in
-            level == "none" ? nil : "\(store.connectors.first { $0.id == id }?.name ?? String(localized: "conector")) (\(level == "read_write" ? String(localized: "leitura e escrita") : String(localized: "leitura")))"
-        }.joined(separator: ", ")
-    }
-
     private func settle(undo: Bool) async {
-        guard !busy else { return }
+        guard !busy, let run = message.run else { return }
         busy = true
         error = nil
         defer { busy = false }
         do {
-            if undo { try await store.changeProposal(message.id, .undoDraft) }
-            else { try await store.dismissDraft(message.id) }
+            if undo { try await store.changeProposal(message.id, .undoDraft, reviewed: .reply(run)) }
+            else { try await store.dismissDraft(message.id, reviewed: run) }
         } catch { self.error = error.localizedDescription }
     }
 
     private func create() async {
-        guard !busy, store.isAdmin else { return }
+        guard !busy, store.isAdmin, let run = message.run else { return }
         busy = true
         error = nil
         defer { busy = false }
         do {
-            guard let c = try await store.createFromDraft(message.id) else { return }
+            guard let c = try await store.createFromDraft(message.id, reviewed: run) else { return }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             if let t = draft.task, !t.isEmpty { await store.send(t, to: c) }
             store.go(.chat(c))

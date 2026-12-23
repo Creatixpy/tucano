@@ -50,6 +50,9 @@ while time.monotonic()<deadline:
 else:
     shot('onboarding')
     raise RuntimeError('The planning conversation did not open')
+if Path('mobile/fixtures/decisions.json').exists():
+    wait_for('Review proposal')
+    time.sleep(1.5)
 shot('chat')
 print('Opened the planning conversation.')
 if not Path('mobile/fixtures/decisions.json').exists():
@@ -85,10 +88,12 @@ shot('proposal')
 assert not has_channel()
 press('Apply')
 wait_db(has_channel)
+wait_for('Applied')
 shot('applied')
 press('Review proposal')
 press('Undo')
 wait_db(lambda:not has_channel())
+wait_for('Undone')
 shot('undone')
 for _ in range(3):
     if includes(view(),'Ask before each use'):break
@@ -97,5 +102,6 @@ shot('access')
 press('Ask before each use')
 wait_db(lambda:db.execute("SELECT state FROM approvals WHERE id='permission'").fetchone()[0]=='approved')
 wait_db(lambda:'issues' in str(db.execute("SELECT ask_first FROM agents WHERE handle='lia'").fetchone()[0]))
+wait_for('approved')
 shot('approved')
 print('Applied the channel, undid it, and granted access with confirmation for each use.')

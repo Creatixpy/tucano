@@ -484,6 +484,11 @@ final class Store {
     /// (an agent's go to its person, whoever covers for them, and the admins).
     var pendingApprovals: [Approval] { approvals.filter { canDecide($0) }.sorted { $0.createdAt > $1.createdAt } }
     func canDecide(_ a: Approval) -> Bool { a.canDecide(you: you, inbox: inbox) }
+    func canRemember(_ a: Approval) -> Bool {
+        guard you != nil else { return a.mayRemember }
+        let ownerID = agent(a.agentId)?.raw["owner"]?.plain
+        return a.canRemember(viewer: me, owner: people.first { $0.id == ownerID })
+    }
     var pendingProposals: [InboxProposal] {
         guard isAdmin else { return [] }
         return (inbox?.proposals ?? []).filter { item in
@@ -596,7 +601,7 @@ final class Store {
     func decide(_ a: Approval, approve: Bool, reason: String? = nil, always: Bool = false, askEach: Bool = false) async throws {
         try beginDecision(a)
         defer { decidingApprovals.remove(a.id) }
-        guard let p = a.decision(approve: approve, reason: reason, always: always, askEach: askEach) else {
+        guard let p = a.decision(approve: approve, reason: reason, always: always && canRemember(a), askEach: askEach) else {
             throw Refusal(String(localized: "Essa decisão não está mais disponível."))
         }
         try await request("decideApproval", p)
@@ -777,13 +782,16 @@ final class Store {
     }
     func archiveAgent(_ id: String, _ archived: Bool) async throws { try await request("archiveAgent", ["id": .string(id), "archived": .bool(archived)]) }
     /// Serialize a reply's actions across its inline, batch and inbox cards.
-    private func beginProposal(_ messageId: String) throws {
+    private func beginProposal(_ messageId: String, _ reviewed: ReviewedCards) throws {
+        guard reviewed.current(messageId, messages: stored, inbox: pendingProposals) else {
+            throw Refusal(String(localized: "Essa decisão não está mais disponível."))
+        }
         guard decidingProposals.insert(messageId).inserted else { throw Refusal(String(localized: "Aguarde a mudança em andamento.")) }
     }
 
     @discardableResult
-    func changeProposal(_ messageId: String, _ action: ProposalAction) async throws -> ProposalsResult? {
-        try beginProposal(messageId)
+    func changeProposal(_ messageId: String, _ action: ProposalAction, reviewed: ReviewedCards) async throws -> ProposalsResult? {
+        try beginProposal(messageId, reviewed)
         defer { decidingProposals.remove(messageId) }
         let cards = messages[messageId]?.run?.proposals ?? []
         func markForwarded(_ index: Int) {
@@ -815,14 +823,14 @@ final class Store {
         }
     }
 
-    func createFromDraft(_ messageId: String) async throws -> String? {
-        try beginProposal(messageId)
+    func createFromDraft(_ messageId: String, reviewed: Run) async throws -> String? {
+        try beginProposal(messageId, .reply(reviewed))
         defer { decidingProposals.remove(messageId) }
         guard case .object(let o)? = try await request("createFromDraft", ["messageId": .string(messageId)]) else { return nil }
         return o["conversationId"]?.plain
     }
-    func dismissDraft(_ messageId: String) async throws {
-        try beginProposal(messageId)
+    func dismissDraft(_ messageId: String, reviewed: Run) async throws {
+        try beginProposal(messageId, .reply(reviewed))
         defer { decidingProposals.remove(messageId) }
         try await request("settleDraft", ["messageId": .string(messageId)])
     }

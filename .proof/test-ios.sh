@@ -1,6 +1,4 @@
 set -euo pipefail
-device=$(xcrun simctl list devices available -j | python3 -c 'import sys,json; print(next(v["udid"] for devices in json.load(sys.stdin)["devices"].values() for v in devices if v["name"].startswith("iPhone ")))')
-xcrun simctl boot "$device" || xcrun simctl bootstatus "$device" -b
 source .proof/demo.sh
 result="$RUNNER_TEMP/result.xcresult"
 finish() {
@@ -12,11 +10,9 @@ finish() {
   kill "$server" || true
 }
 trap finish EXIT
-sed "s|DEMO_LINK|$pair|" .proof/DecisionFlow.swift > mobile/ios/UITests/DecisionFlow.swift
 (
   cd mobile/ios
-  xcodegen generate
-  xcodebuild test -project Tucano.xcodeproj -scheme Tucano -destination "platform=iOS Simulator,id=$device" -configuration Debug -derivedDataPath "$RUNNER_TEMP/derived" -only-testing:TucanoUITests/DecisionFlow/testDecisions -parallel-testing-enabled NO -resultBundlePath "$result" -testLanguage en -testRegion US -quiet
+  xcodebuild test-without-building -project Tucano.xcodeproj -scheme Tucano -destination "platform=iOS Simulator,id=$device" -configuration Debug -derivedDataPath "$RUNNER_TEMP/derived" -only-testing:TucanoUITests/DecisionFlow/testDecisions -parallel-testing-enabled NO -resultBundlePath "$result" -testLanguage en -testRegion US -quiet
 )
 python3 - <<'PY'
 import os,json,sqlite3

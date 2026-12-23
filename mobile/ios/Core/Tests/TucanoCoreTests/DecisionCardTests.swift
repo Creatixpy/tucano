@@ -87,12 +87,30 @@ struct DecisionCardTests {
         #expect(ProposalAction.apply(3).params("mixed") == ["messageId": .string("mixed"), "index": .number(3)])
     }
 
+    @Test("Routine edits preserve both sets of details without keeping webhook secrets. Malformed grants are not actionable")
+    func safety() throws {
+        let routine = try decode(#"""
+        {"kind":"routine","replaces":"r","routine":{"name":"Check","prompt":"Report","agentId":"lia","conversationId":"",
+          "trigger":{"kind":"webhook","token":"hidden","outside":{"url":"hidden"},"includeHistory":false}},
+          "was":{"name":"Earlier","trigger":{"kind":"webhook","token":"hidden"}}}
+        """#, as: Proposal.self)
+        #expect(routine.kind == .routine && routine.key == "routine:r")
+        #expect(routine.routine["trigger"] == .object(["kind": .string("webhook"), "outside": .bool(true), "includeHistory": .bool(false)]))
+        #expect(routine.was["trigger"] == .object(["kind": .string("webhook")]))
+        let malformed = try decode(#"{"kind":"agent","agentId":"lia","changes":{"grants":{"files":"invalid"}}}"#, as: Proposal.self)
+        #expect(malformed.kind == .unknown)
+    }
+
     @Test("A forwarded admin action addresses the original message and slot, even without access to its conversation")
     func inbox() throws {
         let inbox = try fixture("inbox", as: Inbox.self)
         let item = try #require(inbox.proposals.first)
         #expect(item.id == "work:4" && item.by == "member")
         #expect(item.proposal?.kind == .archive)
+        let card = try #require(item.proposal)
+        let seen = ReviewedCards.inbox(item.index, card)
+        #expect(seen.current(item.messageId, messages: [:], inbox: inbox.proposals))
+        #expect(!seen.current(item.messageId, messages: [:], inbox: []))
         let action = ProposalAction.dismiss(item.index)
         #expect(action.method == "dismissProposal")
         #expect(action.params(item.messageId) == ["messageId": .string("work"), "index": .number(4)])
@@ -130,6 +148,8 @@ struct DecisionCardTests {
         let retry = try decode(#"{"id":"m","run":{"proposals":[{"id":"new","kind":"channel","name":"design","members":[]}]}}"#, as: Message.self)
         index.put(retry)
         #expect(index.messages["m"]?.run?.proposals.first?.pending == true)
+        let seen = try #require(before.run)
+        #expect(!ReviewedCards.reply(seen).current("m", messages: index.messages, inbox: []))
         let old = try fixture("legacy", as: Message.self)
         let key = try #require(old.run?.proposals.first?.key)
         var newer = try decode(#"{"id":"next","at":50,"conversationId":"planning","run":{"proposals":[{"kind":"channel","name":"design","members":[]}]}}"#, as: Message.self)
@@ -151,6 +171,28 @@ struct DecisionCardTests {
         #expect(request.belongs(to: wrong))
         request.conversationId = "private"
         #expect(!request.belongs(to: wrong))
+    }
+
+    @Test("Only admins, the agent's person and their current substitute can set a standing rule")
+    func standingRule() throws {
+        var request = try fixture("access", as: Approval.self)
+        request.tool = "send_email"
+        var owner = Person(id: "owner", name: "Alex")
+        let admin = Person(id: "admin", name: "Lee", role: "admin")
+        let member = Person(id: "member", name: "Kim")
+        let now = Date(timeIntervalSince1970: 100)
+        #expect(request.canRemember(viewer: admin, owner: nil))
+        #expect(request.canRemember(viewer: owner, owner: owner))
+        #expect(!request.canRemember(viewer: member, owner: owner))
+        #expect(!request.canRemember(viewer: member, owner: nil))
+        owner.delegateTo = "member"
+        owner.delegateUntil = 101_000
+        #expect(request.canRemember(viewer: member, owner: owner, at: now))
+        let picked = try JSONDecoder().decode(Person.self, from: Data(#"{"id":"member","role":"member","access":{"mode":"picked"}}"#.utf8))
+        #expect(!request.canRemember(viewer: picked, owner: owner, at: now))
+        #expect(!request.canRemember(viewer: member, owner: owner, at: now.addingTimeInterval(1)))
+        request.tool = "request_access"
+        #expect(!request.canRemember(viewer: admin, owner: owner))
     }
 
     @Test("A write grant has two choices, neither of which remembers a generic tool approval")

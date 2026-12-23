@@ -63,8 +63,8 @@ public struct Proposal: Decodable, Hashable, Sendable {
         changes = c.value(.changes, [:])
         before = c.value(.before, [:])
         skills = c.value(.skills, [])
-        routine = c.value(.routine, [:])
-        was = c.value(.was, [:])
+        routine = Self.routineDetails(c.value(.routine, [:]))
+        was = Self.routineDetails(c.value(.was, [:]))
         replaces = c.maybe(.replaces)
         action = c.maybe(.action)
         ids = c.value(.ids, [])
@@ -127,6 +127,17 @@ public struct Proposal: Decodable, Hashable, Sendable {
         }
         let knownState = !c.contains(.state) || ["applied", "dismissed", "undone"].contains(state ?? "")
         kind = valid && knownState && (!c.contains(.needs) || strings(.needs)) ? parsed : .unknown
+    }
+
+    /// Reviewing a webhook needs its scope, never its URL, relay id or secret.
+    private static func routineDetails(_ input: [String: JSON]) -> [String: JSON] {
+        guard case .object(let trigger)? = input["trigger"], trigger["kind"] == .string("webhook") else { return input }
+        var visible: [String: JSON] = ["kind": .string("webhook")]
+        if case .object? = trigger["outside"] { visible["outside"] = .bool(true) }
+        if case .bool(let history)? = trigger["includeHistory"] { visible["includeHistory"] = .bool(history) }
+        var sanitized = input
+        sanitized["trigger"] = .object(visible)
+        return sanitized
     }
 
     public var pending: Bool { state == nil }

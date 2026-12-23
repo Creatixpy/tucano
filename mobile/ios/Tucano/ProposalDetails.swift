@@ -75,7 +75,9 @@ struct ProposalDetails: View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(proposal.changes.keys.sorted(), id: \.self) { key in
                 if let value = proposal.changes[key] {
-                    field(label(key), display(value, for: key), was: proposal.before[key].map { display($0, for: key) })
+                    let prior = proposal.before[key] ?? (proposal.pending ? store.agent(proposal.agentId)?.raw[key] : nil)
+                    let was = prior.map { display($0, for: key) } ?? (proposal.pending ? "—" : nil)
+                    field(label(key), display(value, for: key), was: was)
                 }
             }
             ForEach(proposal.skills.indices, id: \.self) { i in
@@ -105,18 +107,21 @@ struct ProposalDetails: View {
     }
 
     private var routine: some View {
-        let keys = ["name", "agentId", "conversationId", "prompt", "trigger", "schedule", "enabled", "scope"]
+        let keys = ["name", "agentId", "conversationId", "prompt", "when", "enabled", "scope"]
         return VStack(alignment: .leading, spacing: 10) {
             ForEach(keys, id: \.self) { key in
-                if let next = routineValue(key, proposal.routine) {
-                    field(label(key), next, was: routineValue(key, proposal.was))
-                }
+                let next = routineValue(key, proposal.routine)
+                let prior = routineValue(key, proposal.was)
+                if next != nil || prior != nil { field(label(key), next ?? "—", was: prior) }
             }
         }
     }
 
-    private func routineValue(_ key: String, _ input: [String: JSON]) -> String? {
+    private func routineValue(_ field: String, _ input: [String: JSON]) -> String? {
         guard !input.isEmpty else { return nil }
+        // A change from a schedule to a trigger is one change, with both values shown.
+        let key = field == "when" ? (input["trigger"] == nil ? "schedule" : "trigger") : field
+        if key == "scope" { return input[key] == .string("channel") ? String(localized: "Do canal") : String(localized: "Só pra mim") }
         if key == "agentId" {
             if let id = input[key]?.plain, !id.isEmpty { return agentName(id) }
             return proposal.needs.first
@@ -127,7 +132,6 @@ struct ProposalDetails: View {
             return c.isChannel ? "#\(c.name)" : store.title(of: c)
         }
         if key == "schedule", case .object(let s) = value {
-            guard input["trigger"] == nil else { return nil }
             let times = s["times"]?.plain ?? s["time"]?.plain ?? ""
             var when = [String]()
             if let date = s["date"]?.plain { when.append(date) }
@@ -142,20 +146,24 @@ struct ProposalDetails: View {
             if s["once"] == .bool(true) { when.append(String(localized: "Só uma vez")) }
             return (when + [times]).joined(separator: " · ")
         }
-        if key == "trigger", case .object(let trigger) = value {
-            // Do not expose a webhook address or token in a forwarded card.
+        if key == "trigger" {
+            guard case .object(let trigger) = value else { return nil }
             let kind = trigger["kind"]?.plain ?? ""
-            if kind == "quiet" { return [String(localized: "Quando a conversa parar"), trigger["minutes"]?.plain].compactMap { $0 }.joined(separator: " · ") }
-            var parts = [kind == "webhook" ? "Webhook" : (trigger["tool"]?.plain ?? kind)]
+            if kind == "quiet", case .number(let n)? = trigger["minutes"], let minutes = Int(exactly: n) {
+                return String(localized: "Após \(minutes) min de silêncio")
+            }
+            let webhook = trigger["outside"] == .bool(true) ? String(localized: "Webhook externo") : String(localized: "Webhook local")
+            var parts = [kind == "webhook" ? webhook : (trigger["tool"]?.plain ?? kind)]
             if let id = trigger["connectorId"]?.plain { parts.append(store.connectors.first { $0.id == id }?.name ?? id) }
-            if let every = trigger["everyMinutes"]?.plain { parts.append("\(every) min") }
+            if case .number(let n)? = trigger["everyMinutes"], let minutes = Int(exactly: n) {
+                parts.append(String(localized: "A cada \(minutes) min"))
+            }
             if kind == "poll", let args = trigger["args"] { parts.append(display(args, for: "args")) }
             if case .bool(let history)? = trigger["includeHistory"] {
                 parts.append(history ? String(localized: "Com histórico da conversa") : String(localized: "Sem histórico da conversa"))
             }
             return parts.joined(separator: " · ")
         }
-        if key == "scope" { return value.plain == "channel" ? String(localized: "Do canal") : String(localized: "Só pra mim") }
         return display(value, for: key)
     }
 
@@ -172,6 +180,9 @@ struct ProposalDetails: View {
     }
 
     private func display(_ value: JSON, for key: String) -> String {
+        if key == "limit", case .number(let limit) = value {
+            return limit == 0 ? String(localized: "Sem limite") : String(localized: "\(limit.formatted()) tokens")
+        }
         if key == "grants", let access = try? value.decode([String: String].self) { return store.proposedAccess(access) }
         if key == "modelId" || key == "fallbackModelId", let model = value.plain { return Models.label(model) }
         if key == "folders", case .array(let list) = value {
@@ -206,7 +217,7 @@ struct ProposalDetails: View {
         case "fallbackModelId": String(localized: "Modelo reserva")
         case "delegationLimits": String(localized: "Limites de delegação")
         case "prompt": String(localized: "O que pedir")
-        case "schedule", "trigger": String(localized: "Quando")
+        case "when": String(localized: "Quando")
         case "agentId": String(localized: "Agente")
         case "conversationId": String(localized: "Onde posta")
         case "enabled": String(localized: "Ligada")

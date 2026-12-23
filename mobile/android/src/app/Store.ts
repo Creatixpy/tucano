@@ -4,7 +4,7 @@ import { createContext, useContext, useSyncExternalStore } from 'react'
 import { delay } from '../core/L'
 import { Link } from '../core/Link'
 import { MessageIndex } from '../core/MessageIndex'
-import { adminCard, approvalParams, batchResult, cardKey, forwardedCards, keepSettled, mayDecide, mergeApprovals, pendingApprovals, replacedCards, sameCard, supported, target, wasForwarded, type BatchAction, type BatchResult, type SingleAction } from '../core/Cards'
+import { adminCard, approvalParams, batchResult, cardKey, forwardedCards, keepSettled, mayDecide, mayRemember, mergeApprovals, pendingApprovals, replacedCards, sameCard, supported, target, wasForwarded, type BatchAction, type BatchResult, type SingleAction } from '../core/Cards'
 import { pushHandle } from '../core/Push'
 import { Outgoing } from '../core/Outgoing'
 import {
@@ -738,8 +738,23 @@ export class Store {
    */
   canDecide(a: Approval): boolean {
     const current = this.approvals.find((x) => x.id === a.id)
-    return !!current && current.tool === a.tool && current.connectorId === a.connectorId && current.account === a.account &&
-      current.highRisk === a.highRisk && deepEqual(current.args, a.args) && mayDecide(current, this.you, this.inbox)
+    return !!current && current.agentId === a.agentId && current.tool === a.tool && current.connectorId === a.connectorId &&
+      current.account === a.account && current.computerOwner === a.computerOwner && current.why === a.why &&
+      current.highRisk === a.highRisk && deepEqual(current.args, a.args) && current.checked === a.checked &&
+      deepEqual(current.sources, a.sources) && mayDecide(current, this.you, this.inbox)
+  }
+
+  // An agent may let the requester answer once. Only its keeper, an active substitute
+  // or an admin may change future approvals. Former people cannot delegate decisions.
+  canRemember(a: Approval): boolean {
+    if (!mayRemember(a) || !this.canDecide(a)) return false
+    if (this.you == null) return true // legacy single-user server
+    const me = this.people.find((p) => p.id === this.you)
+    if (!me) return false
+    if (me.isAdmin) return true
+    const ownerId = this.agent(a.agentId)?.raw.owner
+    const owner = this.people.find((p) => p.id === ownerId)
+    return owner?.id === me.id || (!me.restricted && owner?.covering() === me.id)
   }
 
   get pendingProposals(): InboxProposal[] {
@@ -853,7 +868,7 @@ export class Store {
   }
 
   async decide(a: Approval, approve: boolean, reason: string | null = null, always = false, askEach = false): Promise<void> {
-    const params = approvalParams(a, approve, reason, always, askEach)
+    const params = approvalParams(a, approve, reason, always && this.canRemember(a), askEach)
     if (!params || !this.canDecide(a)) throw new Refusal(t('Este pedido não está mais disponível.'))
     await this.once('approval:' + a.id, async () => {
       await this.request('decideApproval', params)
@@ -889,7 +904,7 @@ export class Store {
     const current = message?.run?.proposals[index] ?? forwarded?.proposal
     const undo = action === 'undoProposal'
     const forAdmin = !this.isAdmin && adminCard(card)
-    if (!messageId || !Number.isSafeInteger(index) || index < 0 || !current || !deepEqual(card.raw, current.raw) || !supported(current) ||
+    if (!messageId || message?.run?.isWorking || !Number.isSafeInteger(index) || index < 0 || !current || !deepEqual(card.raw, current.raw) || !supported(current) ||
       (undo ? current.state !== 'applied' || Date.now() >= current.undoUntil || forAdmin : !!current.state ||
         this.forwarded(messageId, index, card) || (message && replacedCards(message, this.stored.values()).has(target(card)))))
       throw new Refusal(t('Esta proposta não está mais disponível.'))
@@ -928,7 +943,7 @@ export class Store {
     const current = this.stored.get(message.id)
     const cards = current?.run?.proposals
     const undo = action === 'undoProposals'
-    if (!current?.run || !cards || !deepEqual(cards, message.run?.proposals) || !deepEqual(current.run.agentDraft, message.run?.agentDraft))
+    if (!message.id || !current?.run || current.run.isWorking || !cards || !deepEqual(cards, message.run?.proposals) || !deepEqual(current.run.agentDraft, message.run?.agentDraft))
       throw new Refusal(t('Esta proposta não está mais disponível.'))
     const agentDraft = current.run.agentDraft
     const appliedDraft = agentDraft?.state === 'created' && agentDraft.undoUntil > 0
@@ -939,8 +954,8 @@ export class Store {
     // A batch RPC acts on the whole reply. Never include unknown, superseded or invisible changes.
     if (cards.some((p, i) => !supported(p) || (!undo && !p.state && (replaced.has(target(p)) || this.forwarded(message.id, i, p))) ||
       (undo && p.state === 'applied' && p.undoUntil > 0 && (!this.isAdmin && adminCard(p) || p.undoUntil <= Date.now()))) ||
-      (draft && (replaced.has('draft') || !this.isAdmin && action === 'applyProposals')) ||
-      (undo && appliedDraft && (!this.isAdmin || agentDraft.undoUntil <= Date.now()))) throw new Refusal(t('Revise cada proposta separadamente.'))
+      (draft && (!agentDraft?.supported || replaced.has('draft') || !this.isAdmin && action === 'applyProposals')) ||
+      (undo && appliedDraft && (!this.isAdmin || !agentDraft.supported || agentDraft.undoUntil <= Date.now()))) throw new Refusal(t('Revise cada proposta separadamente.'))
     return this.once('proposal:' + message.id, async () => {
       const raw = await this.request(action, { messageId: message.id, ...(!undo ? { draft } : {}) })
       if (action === 'dismissProposals') {
@@ -1157,7 +1172,7 @@ export class Store {
 
   async createFromDraft(messageId: string): Promise<string | null> {
     const message = this.stored.get(messageId)
-    if (!this.isAdmin || !message?.run?.agentDraft || message.run.agentDraft.state || replacedCards(message, this.stored.values()).has('draft'))
+    if (!messageId || !this.isAdmin || !message?.run?.agentDraft?.supported || message.run.isWorking || message.run.agentDraft.state || replacedCards(message, this.stored.values()).has('draft'))
       throw new Refusal(t('Esta proposta não está mais disponível.'))
     const draft = message.run.agentDraft
     return this.once('proposal:' + messageId, async () => {
@@ -1171,8 +1186,9 @@ export class Store {
   }
 
   async settleDraft(messageId: string, undo = false): Promise<void> {
-    const draft = this.stored.get(messageId)?.run?.agentDraft
-    if (!draft || (undo ? !this.isAdmin || draft.state !== 'created' || draft.undoUntil <= Date.now() : !!draft.state))
+    const run = this.stored.get(messageId)?.run
+    const draft = run?.agentDraft
+    if (!messageId || run?.isWorking || !draft?.supported || (undo ? !this.isAdmin || draft.state !== 'created' || draft.undoUntil <= Date.now() : !!draft.state))
       throw new Refusal(t('Esta proposta não está mais disponível.'))
     await this.once('proposal:' + messageId, async () => {
       if (undo) await this.request('undoProposal', { messageId, draft: true })

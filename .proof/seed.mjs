@@ -8,7 +8,7 @@ import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const home = mkdtempSync(join(tmpdir(), 'demo-tucano-'))
-const token = randomBytes(24).toString('base64url')
+const token = process.env.DEMO_AUTH_TOKEN || randomBytes(24).toString('base64url')
 const port = process.env.DEMO_PORT ?? '7337'
 const env = { ...process.env, TUCANO_TOKEN: token, TUCANO_SEED: '1', TUCANO_FAKE_ENGINES: '1', TUCANO_DATA: home, TUCANO_LOCALE: process.env.DEMO_LANG ?? 'en-US', TUCANO_PORT: port, TUCANO_HOST: '127.0.0.1' }
 const start = () => spawn(process.execPath, ['out/main/server.js'], { env, stdio: ['ignore', 'pipe', 'inherit'] })

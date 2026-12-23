@@ -139,7 +139,7 @@ struct ProposalGroup: View {
         Task {
             defer { busy = false }
             do {
-                result = try await store.changeProposal(message.id, action)
+                result = try await store.changeProposal(message.id, action, reviewed: .reply(run))
                 confirmation = nil
             } catch { self.error = error.localizedDescription }
         }
@@ -166,7 +166,7 @@ private struct ProposalCard: View {
     private var unmet: [String] { proposal.unmet(in: run, team: store.team) }
     private var destructive: Bool { proposal.kind == .archive || proposal.action == "delete" }
     private var open: Bool { proposal.pending && !replaced && !sent && run?.isWorking != true }
-    private var undoable: Bool { proposal.canUndo(admin: store.isAdmin) }
+    private var undoable: Bool { run?.isWorking != true && proposal.canUndo(admin: store.isAdmin) }
     private var validEdit: Bool { !editing || (store.isAdmin && !instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
 
     var body: some View {
@@ -177,6 +177,7 @@ private struct ProposalCard: View {
             }
             status
             if proposal.kind == .unknown || messageId.isEmpty || index < 0 {
+                Text("Use o Tucano completo pra revisar esta proposta.").font(.callout).foregroundStyle(Theme.text2)
                 FullAppDecision()
             } else {
                 Button { reviewing = true } label: {
@@ -285,7 +286,8 @@ private struct ProposalCard: View {
         Task {
             defer { busy = false }
             do {
-                try await store.changeProposal(messageId, action)
+                let source = run.map(ReviewedCards.reply) ?? .inbox(index, proposal)
+                try await store.changeProposal(messageId, action, reviewed: source)
                 reviewing = false
             } catch { self.error = error.localizedDescription }
         }

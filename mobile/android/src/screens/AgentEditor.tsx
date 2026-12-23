@@ -545,7 +545,7 @@ export function DraftCard({ message }: { message: Message }) {
   if (draft == null) return null;
   const created = draft.agentId != null ? store.agent(draft.agentId) : null;
   const replaced = replacedCards(message, store.messages.values()).has('draft');
-  const locked = busy || store.isDeciding('proposal:' + message.id);
+  const locked = busy || message.run?.isWorking || store.isDeciding('proposal:' + message.id);
   const settle = (undo: boolean) => {
     if (locked) return;
     setError(null);
@@ -610,9 +610,11 @@ export function DraftCard({ message }: { message: Message }) {
       {task != null && task.length > 0 ? <Text style={[body(12), { color: T.text3 }]}>{t('Primeira tarefa: “%@”', task)}</Text> : null}
       {error != null ? <Text style={[body(12), { color: T.danger }]}>{error}</Text> : null}
       {draft.state === 'created' && draft.auto && <Text style={[body(14), { color: T.good }]}>{t('Aplicado automaticamente')}</Text>}
-      {draft.state === 'created' && store.isAdmin && draft.undoUntil > Date.now() &&
+      {draft.supported && draft.state === 'created' && store.isAdmin && draft.undoUntil > Date.now() &&
         <SoftButton title={t('Desfazer')} enabled={!locked} onClick={() => settle(true)} />}
-      {draft.state === 'created' ? (
+      {!draft.supported || !message.id ? (
+        <SoftButton title={t('Abrir no Tucano completo')} onClick={() => { store.page = store.server.origin; }} />
+      ) : draft.state === 'created' ? (
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
           <View style={{ flex: 1, alignItems: 'flex-start' }}>
             <Pill text={created != null ? t('%@ entrou no time', created.name) : t('criado')} color={T.good} />
@@ -631,8 +633,6 @@ export function DraftCard({ message }: { message: Message }) {
         <View style={{ flexDirection: 'row' }}><Pill text={t('descartado')} /></View>
       ) : draft.state === 'undone' ? (
         <Text style={[body(14), { color: T.text2 }]}>{t('Desfeito')}</Text>
-      ) : draft.state != null ? (
-        <SoftButton title={t('Abrir no Tucano completo')} onClick={() => { store.page = store.server.origin; }} />
       ) : replaced ? (
         <Text style={[body(12), { color: T.text3 }]}>{t('Trocada por uma proposta mais nova.')}</Text>
       ) : (

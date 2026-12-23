@@ -1,6 +1,6 @@
 // A decision can arrive with the message, the inbox or a live event. The same id always
 // denotes the same approval. An older snapshot must never reopen a settled request.
-import { Approval, type Inbox, type InboxProposal, type JSON, Message, Proposal, arr, num, obj, str } from './Models'
+import { AgentDraft, Approval, type Inbox, type InboxProposal, type JSON, Message, Proposal, arr, num, obj, str } from './Models'
 
 export function mergeApprovals(current: Approval[], incoming: Approval[], previous: Approval[] = []): Approval[] {
   const seen = new Map<string, Approval>()
@@ -75,13 +75,25 @@ export function strings(value: JSON | undefined): string[] {
   return (arr(value) ?? []).filter((x): x is string => typeof x === 'string')
 }
 
+// Triggered routines keep a dormant schedule. Compare the actual start condition
+// on each side of an edit, including a switch between a trigger and the clock.
+export function routineReview(input: JSON | undefined): Record<string, JSON> | undefined {
+  const routine = obj(input)
+  if (!routine) return
+  const { schedule, trigger, ...fields } = routine
+  const start = obj(trigger)
+  if (start?.kind === 'webhook') {
+    // Keep the scope in the review, never the local token or the public URL.
+    const when: Record<string, JSON> = { kind: 'webhook' }
+    if (obj(start.outside)) when.outside = true
+    if (typeof start.includeHistory === 'boolean') when.includeHistory = start.includeHistory
+    return { ...fields, when }
+  }
+  return { ...fields, when: trigger ?? schedule ?? null }
+}
+
 const text = (v: JSON | undefined) => !!str(v)?.trim()
 const list = (v: JSON | undefined) => Array.isArray(v) && v.every(text)
-const grants = (v: JSON | undefined) => !!obj(v) && Object.values(obj(v)!).every((level) => ['none', 'read', 'read_write'].includes(str(level) ?? ''))
-const validAgent = (v: JSON) => {
-  const a = obj(v)
-  return !!a && text(a.name) && typeof a.instructions === 'string' && grants(a.grants) && typeof a.web === 'boolean'
-}
 
 // Unknown cards stay visible but inert, including in a batch. Never compact the wire list.
 export function supported(p: Proposal): boolean {
@@ -92,7 +104,7 @@ export function supported(p: Proposal): boolean {
     case 'agent': {
       const changes = obj(o.changes)
       if (!changes || !text(o.agentId) || (!Object.keys(changes).length && !arr(o.skills)?.length)) return false
-      if (changes.grants !== undefined && !grants(changes.grants)) return false
+      if (changes.grants !== undefined && !AgentDraft.knownGrants(changes.grants)) return false
       if (changes.folders !== undefined && !arr(changes.folders)?.every((f) => text(obj(f)?.path) && typeof obj(f)?.readOnly === 'boolean')) return false
       return o.skills === undefined || !!arr(o.skills)?.every((s) => text(obj(s)?.skillId) && typeof obj(s)?.on === 'boolean')
     }
@@ -101,12 +113,12 @@ export function supported(p: Proposal): boolean {
       if (!r || !text(r.name) || !text(r.prompt) || typeof r.conversationId !== 'string' || (!text(r.agentId) && !p.needs.length)) return false
       // An empty conversation id is the agent's DM. A webhook's secret must never be shown.
       const trigger = obj(r.trigger)
-      return trigger ? ['poll', 'webhook', 'quiet'].includes(str(trigger.kind) ?? '') : !!obj(r.schedule)
+      return trigger ? ['poll', 'webhook', 'quiet'].includes(str(trigger.kind) ?? '') : r.trigger === undefined && !!obj(r.schedule)
     }
     case 'routines': return ['enable', 'disable', 'delete'].includes(str(o.action) ?? '') && list(o.ids) && !!arr(o.ids)?.length && list(o.names) && arr(o.names)?.length === arr(o.ids)?.length
     case 'archive': return list(o.agentIds) && !!arr(o.agentIds)?.length && list(o.names) && arr(o.names)?.length === arr(o.agentIds)?.length
     case 'channel': return text(o.name) && list(o.members)
-    case 'team': return !!arr(o.agents)?.length && !!arr(o.agents)?.every(validAgent) && (!o.channel || text(obj(o.channel)?.name))
+    case 'team': return !!arr(o.agents)?.length && !!arr(o.agents)?.every(AgentDraft.supports) && (!o.channel || text(obj(o.channel)?.name))
     default: return false
   }
 }
@@ -213,7 +225,7 @@ export function requirements(p: Proposal, message: Message, names: string[]): { 
     const same = (name: string | undefined) => name?.toLowerCase() === wanted.toLowerCase()
     const matches = teams.filter((q) => arr(q.raw.agents)?.some((a) => same(str(obj(a)?.name))))
     const own = draft && same(draft.name)
-    if ((own && draft.state === 'created') || matches.some((q) => q.state === 'applied')) continue
+    if ((own && draft.state === 'created' && draft.agentId) || matches.some((q) => q.state === 'applied')) continue
     if ((own && !draft.state) || matches.some((q) => !q.state)) wait.push(wanted)
     else if (names.filter(same).length !== 1) missing.push(wanted)
   }
