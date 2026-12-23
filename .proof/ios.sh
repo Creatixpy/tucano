@@ -9,6 +9,6 @@ xcrun simctl boot "$device"
 xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" "$RUNNER_TEMP/derived/Build/Products/Debug-iphonesimulator/Tucano.app"
 source .proof/demo.sh
-SIMCTL_CHILD_TUCANO_PAIR="$pair" SIMCTL_CHILD_TUCANO_CHAT=planning SIMCTL_CHILD_TUCANO_TAB=1 SIMCTL_CHILD_TUCANO_THEME=light xcrun simctl launch "$device" sh.tucano.ios
+SIMCTL_CHILD_TUCANO_AI_OK=1 SIMCTL_CHILD_TUCANO_PAIR="$pair" SIMCTL_CHILD_TUCANO_CHAT=planning SIMCTL_CHILD_TUCANO_TAB=1 SIMCTL_CHILD_TUCANO_THEME=light xcrun simctl launch "$device" sh.tucano.ios
 sleep 15
 xcrun simctl io "$device" screenshot proof-images/chat.png

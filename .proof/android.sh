@@ -10,11 +10,4 @@ for n in {1..120}; do
   sleep 1
 done
 adb shell am start -W -n sh.tucano.android/.MainActivity >/dev/null
-for n in {1..20}; do
-  adb shell uiautomator dump /sdcard/screen.xml >/dev/null 2>&1 || true
-  if adb exec-out cat /sdcard/screen.xml | grep -qi 'release review'; then break; fi
-  sleep 4
-done
-sleep 4
-adb exec-out screencap -p > proof-images/chat.png
-tail -c 1800 "$RUNNER_TEMP/metro.log"
+python3 .proof/phone.py

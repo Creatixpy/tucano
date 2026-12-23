@@ -1,0 +1,57 @@
+"""Exercise the public chat UI of a disposable, offline test server on a fresh emulator."""
+import os, re, subprocess, sys, time
+from pathlib import Path
+from xml.etree import ElementTree
+
+def adb(*args):
+    return subprocess.run(['adb', *map(str,args)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15).stdout
+
+def view():
+    try:
+        adb('shell','uiautomator','dump','/sdcard/screen.xml')
+        return [(n.get('text') or n.get('content-desc') or '', [int(x) for x in re.findall(r'\d+', n.get('bounds', ''))]) for n in ElementTree.fromstring(adb('exec-out','cat','/sdcard/screen.xml')).iter('node')]
+    except (ElementTree.ParseError, subprocess.TimeoutExpired):
+        return []
+
+def shot(name):
+    time.sleep(.6)
+    Path('proof-images', name+'.png').write_bytes(adb('exec-out','screencap','-p'))
+
+def tap(rows, *labels):
+    for label in labels:
+        for t, xy in rows:
+            if len(xy)!=4 or not re.fullmatch(label,t.strip(),re.I): continue
+            x0,y0,x1,y1=xy
+            adb('shell','input','tap',(x0+x1)//2,(y0+y1)//2)
+            print('Tapped', label, flush=True)
+            time.sleep(1)
+            return True
+    return False
+
+def includes(rows, substring):
+    return any(substring.lower() in t.lower() for t,_ in rows)
+
+def wait_for(label, seconds=22):
+    until=time.monotonic()+seconds
+    while time.monotonic()<until:
+        rows=view()
+        if includes(rows,label): return rows
+    shot('missing')
+    raise RuntimeError('Missing '+label)
+
+deadline=time.monotonic()+150
+while time.monotonic()<deadline:
+    rows=view()
+    if includes(rows,'release review together'): break
+    if tap(rows,'Connect','Deal, continue','Skip','Continue','Get started'): continue
+    if includes(rows,'planning') and tap(rows,'#?planning(,.*)?'): continue
+    if tap(rows,'Chats(,.*)?'): continue
+    time.sleep(.7)
+else:
+    shot('onboarding')
+    raise RuntimeError('The planning conversation did not open')
+shot('chat')
+print('Opened the planning conversation.')
+if not Path('mobile/fixtures/decisions.json').exists():
+    print('Baseline captured')
+    sys.exit()
