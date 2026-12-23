@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-apple-edits
+  group: full-native-smoke
   cancel-in-progress: true
 env:
   ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -33,7 +33,7 @@ jobs:
           echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
-      - run: bash .proof/ios.sh
+      - run: bash .proof/test-ios.sh
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -68,7 +68,11 @@ jobs:
           npx tsc --noEmit
           npx expo prebuild --platform android --no-install
           cd android
-          ./gradlew :app:assembleDebug -PreactNativeArchitectures=x86_64 --max-workers=3 -x lint -x test
+          for i in 1 2 3; do
+            ./gradlew :app:assembleDebug -PreactNativeArchitectures=x86_64 --max-workers=3 -x lint -x test && break
+            if [ "$i" = 3 ]; then exit 1; fi
+            sleep 8
+          done
         working-directory: mobile/android
       - run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
