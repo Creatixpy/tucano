@@ -2,7 +2,7 @@ set -euo pipefail
 # Build first to avoid running a booting simulator alongside the SwiftUI compiler.
 xcodebuild -version
 xcrun simctl list devices available -j >"$RUNNER_TEMP/devices.json"
-device=$(python3 -c 'import sys,json; print(next(v["udid"] for os,devices in reversed(list(json.load(sys.stdin)["devices"].items())) if "iOS" in os for v in devices if v["name"].startswith("iPhone ")))' <"$RUNNER_TEMP/devices.json")
+device=$(python3 -c 'import sys,json; print(next(v["udid"] for os,devices in reversed(list(json.load(sys.stdin)["devices"].items())) if "iOS" in os for v in devices if "Pro Max" in v["name"]))' <"$RUNNER_TEMP/devices.json")
 echo "device=$device" >> "$GITHUB_ENV"
 secret=$(node -p 'require("crypto").randomBytes(24).toString("base64url")')
 echo "::add-mask::$secret"

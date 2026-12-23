@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: native-build-and-uitest
+  group: native-access-flows
   cancel-in-progress: true
 env:
   ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -46,6 +46,21 @@ jobs:
           name: iphone
           path: proof-images/*.png
           retention-days: 7
+
+  iphone-rpc:
+    runs-on: macos-26-intel
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci && npm run build
+      - name: iPhone decisions against local server
+        run: bash .proof/ios-server.sh
 
   android:
     if: "!contains(github.event.head_commit.message, '[apple]')"

@@ -3,6 +3,7 @@ source .proof/demo.sh
 result="$RUNNER_TEMP/result.xcresult"
 finish() {
   if [ -d "$result" ]; then
+    xcrun xcresulttool get test-results summary --path "$result" | head -80 || :
     xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/attachments" >/dev/null 2>&1 || :
     python3 .proof/collect.py || :
   fi

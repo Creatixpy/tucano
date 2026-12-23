@@ -27,25 +27,33 @@ final class DecisionFlow: XCTestCase {
             }
             return item
         }
-        let first = button("Review proposal")
-        sleep(1)
-        save("chat")
-        first.tap()
+        func tapCard(_ title: String, nearBottom: Bool, picture: String? = nil) {
+            let control = button(title)
+            for _ in 0..<3 {
+                let bounds = control.frame
+                if control.isHittable, bounds.midY > 95, bounds.midY < app.frame.height - 148 { break }
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.49, dy: nearBottom ? 0.69 : 0.29))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.49, dy: nearBottom ? 0.29 : 0.69))
+                start.press(forDuration: 0.08, thenDragTo: end)
+                sleep(1)
+            }
+            if let picture { save(picture) }
+            XCTAssertTrue(control.isHittable)
+            control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        tapCard("Review proposal", nearBottom: true, picture: "chat")
         let apply = button("Apply")
         save("proposal")
         apply.tap()
-        sleep(2)
+        XCTAssertTrue(app.staticTexts["Applied"].waitForExistence(timeout: 30))
         save("applied")
-        button("Review proposal").tap()
+        tapCard("Review proposal", nearBottom: true)
         button("Undo").tap()
-        sleep(2)
+        XCTAssertTrue(app.staticTexts["Undone"].waitForExistence(timeout: 30))
         save("undone")
-        let request = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Ask before each use")).firstMatch
-        for _ in 0..<4 where !request.exists || !request.isHittable { app.swipeDown() }
-        save("access")
-        button("Ask before each use").tap()
-        sleep(2)
+        tapCard("Ask before each use", nearBottom: false, picture: "access")
+        sleep(3)
         save("approved")
-        XCTAssertFalse(request.isHittable)
+        XCTAssertFalse(app.buttons["Ask before each use"].exists)
     }
 }
