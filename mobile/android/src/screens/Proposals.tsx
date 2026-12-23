@@ -33,12 +33,13 @@ function label(key: string): string {
     folders: t('Pastas'), web: 'Web', agentId: t('Agente'), conversationId: t('Conversa'), prompt: t('Pedido'),
     enabled: t('Ativada'), schedule: t('Quando'), trigger: t('Gatilho'), scope: t('Quem vê'), topic: t('Assunto'),
     threads: t('Respostas em threads'), maxRoutines: t('Rotinas simultâneas'), task: t('Primeira tarefa'),
-    rehearsal: t('Exemplo'), reason: t('Motivo'), delegationLimits: t('Limites de delegação'), contextMode: t('Contexto'),
+    rehearsal: t('Exemplo'), reason: t('Motivo'), delegationLimits: t('Limites de delegação'),
   }
   return Object.hasOwn(fields, key) ? fields[key] : key
 }
 
 function value(key: string, v: JSON | undefined, store: Store): string {
+  if (key === 'conversationId' && v === '') return t('Conversa com o agente')
   if (v == null || v === '') return '—'
   if (typeof v === 'boolean') return v ? t('Sim') : t('Não')
   if (key === 'agentId' && typeof v === 'string') return store.agent(v)?.name ?? t('Agente')
@@ -69,9 +70,11 @@ function value(key: string, v: JSON | undefined, store: Store): string {
   }
   if (key === 'trigger' && o) {
     if (o.kind === 'quiet') return t('Após %lld min de silêncio', o.minutes)
-    if (o.kind === 'webhook') return o.outside ? t('Webhook externo') : t('Webhook local')
+    const context = typeof o.includeHistory !== 'boolean' ? null : o.includeHistory ? t('Com histórico da conversa') : t('Sem histórico da conversa')
+    if (o.kind === 'webhook') return [o.outside ? t('Webhook externo') : t('Webhook local'), context].filter(Boolean).join(' · ')
     if (o.kind === 'poll') return [store.connectors.find((c) => c.id === o.connectorId)?.name, str(o.tool),
-      t('A cada %lld min', o.everyMinutes), JSON.stringify(o.args)].filter(Boolean).join(' · ')
+      t('A cada %lld min', o.everyMinutes), context, JSON.stringify(o.args)].filter(Boolean).join(' · ')
+    return '—'
   }
   return typeof v === 'object' ? JSON.stringify(v) : String(v)
 }
@@ -95,7 +98,7 @@ function Facts({ fields, before, only }: { fields: Fields; before?: Fields; only
   })}</>
 }
 
-const draftFields = ['name', 'role', 'instructions', 'modelId', 'effort', 'web', 'grants', 'maxRoutines', 'task', 'rehearsal', 'reason']
+const draftFields = ['name', 'role', 'color', 'instructions', 'modelId', 'effort', 'web', 'grants', 'maxRoutines', 'task', 'rehearsal', 'reason']
 
 function Details({ proposal: p }: { proposal: Proposal }) {
   const store = useStore()
@@ -123,7 +126,7 @@ function Details({ proposal: p }: { proposal: Proposal }) {
         </>
       )}
       {p.kind === 'routine' && routine && (
-        <Facts fields={routine} before={prior} only={['name', 'agentId', 'conversationId', 'prompt', 'schedule', 'trigger', 'scope', 'enabled', 'contextMode']} />
+        <Facts fields={routine} before={prior} only={['name', 'agentId', 'conversationId', 'prompt', 'schedule', 'trigger', 'scope', 'enabled']} />
       )}
       {p.kind === 'channel' && (
         <>
@@ -137,7 +140,7 @@ function Details({ proposal: p }: { proposal: Proposal }) {
           {team.map((a, i) => <View key={i} style={{ gap: 8, backgroundColor: T.sunk, borderRadius: 16, padding: 12 }}>
             <Facts fields={obj(a) ?? {}} only={draftFields} />
           </View>)}
-          {channel && <Facts fields={channel} only={['name', 'topic', 'threads']} />}
+          {channel && <Facts fields={{ ...channel, threads: channel.threads === true }} only={['name', 'topic', 'threads']} />}
         </>
       )}
       {p.needs.length > 0 && <Text style={[body(14, 'semibold'), { color: T.text2 }]}>{t('Depende de %@', p.needs.join(', '))}</Text>}
@@ -207,7 +210,7 @@ function ProposalCard({ id, index, proposal: p, by, replaced = false, blocked = 
             {!state && store.isAdmin && p.kind === 'agent' && suggested != null && (
               instructions === undefined
                 ? <QuietButton title={t('Editar instruções')} enabled={!busy} onClick={() => setInstructions(suggested)} />
-                : <Field value={instructions} onValueChange={setInstructions} editable={!busy} minLines={5}
+                : <Field value={instructions} onValueChange={setInstructions} editable={!busy} minLines={5} maxLength={20000}
                     accessibilityLabel={t('Editar instruções')} style={{ backgroundColor: T.sunk, borderRadius: 16, padding: 14 }} />
             )}
             {!state && blocked.length > 0 && <Text style={[body(14), { color: T.warn }]}>{t('Crie primeiro: %@', blocked.join(', '))}</Text>}

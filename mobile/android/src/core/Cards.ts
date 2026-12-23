@@ -77,9 +77,10 @@ export function strings(value: JSON | undefined): string[] {
 
 const text = (v: JSON | undefined) => !!str(v)?.trim()
 const list = (v: JSON | undefined) => Array.isArray(v) && v.every(text)
+const grants = (v: JSON | undefined) => !!obj(v) && Object.values(obj(v)!).every((level) => ['none', 'read', 'read_write'].includes(str(level) ?? ''))
 const validAgent = (v: JSON) => {
   const a = obj(v)
-  return !!a && text(a.name) && typeof a.instructions === 'string' && !!obj(a.grants) && typeof a.web === 'boolean'
+  return !!a && text(a.name) && typeof a.instructions === 'string' && grants(a.grants) && typeof a.web === 'boolean'
 }
 
 // Unknown cards stay visible but inert, including in a batch. Never compact the wire list.
@@ -88,13 +89,22 @@ export function supported(p: Proposal): boolean {
   if (p.state != null && !['applied', 'undone', 'dismissed'].includes(p.state)) return false
   if (o.needs != null && !list(o.needs)) return false
   switch (p.kind) {
-    case 'agent': return text(o.agentId) && !!obj(o.changes) && (!!Object.keys(obj(o.changes)!).length || !!arr(o.skills)?.length)
+    case 'agent': {
+      const changes = obj(o.changes)
+      if (!changes || !text(o.agentId) || (!Object.keys(changes).length && !arr(o.skills)?.length)) return false
+      if (changes.grants !== undefined && !grants(changes.grants)) return false
+      if (changes.folders !== undefined && !arr(changes.folders)?.every((f) => text(obj(f)?.path) && typeof obj(f)?.readOnly === 'boolean')) return false
+      return o.skills === undefined || !!arr(o.skills)?.every((s) => text(obj(s)?.skillId) && typeof obj(s)?.on === 'boolean')
+    }
     case 'routine': {
       const r = obj(o.routine)
-      return !!r && text(r.name) && text(r.prompt) && text(r.conversationId) && (!!obj(r.schedule) || !!obj(r.trigger)) && (text(r.agentId) || !!p.needs.length)
+      if (!r || !text(r.name) || !text(r.prompt) || typeof r.conversationId !== 'string' || (!text(r.agentId) && !p.needs.length)) return false
+      // An empty conversation id is the agent's DM. A webhook's secret must never be shown.
+      const trigger = obj(r.trigger)
+      return trigger ? ['poll', 'webhook', 'quiet'].includes(str(trigger.kind) ?? '') : !!obj(r.schedule)
     }
-    case 'routines': return ['enable', 'disable', 'delete'].includes(str(o.action) ?? '') && list(o.ids) && !!arr(o.ids)?.length && list(o.names)
-    case 'archive': return list(o.agentIds) && !!arr(o.agentIds)?.length && list(o.names)
+    case 'routines': return ['enable', 'disable', 'delete'].includes(str(o.action) ?? '') && list(o.ids) && !!arr(o.ids)?.length && list(o.names) && arr(o.names)?.length === arr(o.ids)?.length
+    case 'archive': return list(o.agentIds) && !!arr(o.agentIds)?.length && list(o.names) && arr(o.names)?.length === arr(o.agentIds)?.length
     case 'channel': return text(o.name) && list(o.members)
     case 'team': return !!arr(o.agents)?.length && !!arr(o.agents)?.every(validAgent) && (!o.channel || text(obj(o.channel)?.name))
     default: return false
@@ -147,6 +157,10 @@ export function keepSettled(message: Message, prior: Message | undefined): Messa
     (old.id || draft.id ? old.id === draft.id : old.name === draft.name)
   if (!keep && proposals.every((p, i) => p === run.proposals[i])) return message
   return message.copy({ run: run.copy({ proposals, agentDraft: keep ? old : draft }) })
+}
+
+export function cardKey(id: string, index: number, card: Proposal): string {
+  return JSON.stringify([id, index, card.id ?? target(card)])
 }
 
 export function forwardedCards(items: InboxProposal[], messages: ReadonlyMap<string, Message>): InboxProposal[] {

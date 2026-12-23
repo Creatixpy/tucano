@@ -2,7 +2,8 @@ import Foundation
 
 /// The exact card addressed by an action. A forwarded card can be the only part of the
 /// message an admin sees, so neither the visible position nor the conversation is an address.
-public enum ProposalAction: Equatable, Sendable {
+public enum ProposalAction: Equatable, Sendable, Identifiable {
+    public var id: String { method }
     case apply(Int, instructions: String? = nil), dismiss(Int), undo(Int)
     case applyAll(draft: Bool), dismissAll(draft: Bool), undoAll
     case undoDraft
@@ -40,9 +41,13 @@ extension Approval {
     public var noReadOnly: Bool { asksForWrite && args["noReadOnly"] == .bool(true) }
     public var needsFullApp: Bool {
         connectorId == "cofre" || tool == "request_key" ||
-        (isAccess && !asksForWrite && args["level"] != .string("read"))
+        (isAccess && !asksForWrite && (args["level"] != .string("read") || args["noReadOnly"] == .bool(true)))
     }
-    public var mayRemember: Bool { !highRisk && account == nil && !isAccess && !isConnection && !needsFullApp }
+    public var mayRemember: Bool {
+        !highRisk && account == nil && computerOwner == nil && !isAccess && !isConnection && !needsFullApp &&
+        !["navegador", "apps", "whatsapp"].contains(connectorId) &&
+        !["open_pr", "composio_remote_workbench", "composio_remote_bash_tool", "node_approved"].contains(tool.lowercased())
+    }
 
     public func isOpen(at date: Date = .now) -> Bool {
         isPending && (expiresAt <= 0 || expiresAt > date.timeIntervalSince1970 * 1000)
@@ -51,7 +56,7 @@ extension Approval {
     /// The server computes the inbox with its current permissions, including delegated approvals,
     /// personal accounts, and actions the requester may allow. Old single-user servers have no inbox.
     public func canDecide(you: String?, inbox: Inbox?, at date: Date = .now) -> Bool {
-        guard isOpen(at: date), account == nil || account == you else { return false }
+        guard isOpen(at: date), account == nil || account == you, computerOwner == nil || computerOwner == you else { return false }
         guard let inbox else { return you == nil }
         return inbox.approvals.contains { $0.id == id && $0.isOpen(at: date) }
     }
@@ -67,7 +72,7 @@ extension Approval {
         let old = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.isPending ? b : a })
         var byId: [String: Approval] = [:]
         var order: [String] = []
-        for a in current + (inbox?.approvals ?? []) where a.account == nil || a.account == you {
+        for a in current + (inbox?.approvals ?? []) where !a.id.isEmpty && (a.account == nil || a.account == you) {
             if byId[a.id] == nil { order.append(a.id) }
             if let known = byId[a.id] ?? old[a.id], known.account == a.account, !known.isPending,
                a.isPending || (known.result != nil && a.result == nil) {
@@ -81,7 +86,7 @@ extension Approval {
 
     /// Connecting an account is completed by the connector itself. It is never a manual approval.
     public func decision(approve: Bool, reason: String? = nil, always: Bool = false, askEach: Bool = false) -> [String: JSON]? {
-        guard isPending, !approve || (!isConnection && !needsFullApp) else { return nil }
+        guard isOpen(), !approve || (!isConnection && !needsFullApp && (!askEach || asksForWrite)) else { return nil }
         var p: [String: JSON] = ["id": .string(id), "decision": .string(approve ? "approved" : "refused")]
         if approve && always && mayRemember { p["always"] = .bool(true) }
         if approve && askEach && asksForWrite { p["askEach"] = .bool(true) }
@@ -90,7 +95,65 @@ extension Approval {
     }
 
     public var connectionParams: [String: JSON]? {
-        guard isConnection, isPending, !connectorId.isEmpty else { return nil }
+        guard isConnection, isOpen(), !connectorId.isEmpty else { return nil }
         return ["id": .string(connectorId), "approval": .string(id)]
+    }
+}
+
+/// A retry can write a different proposal at the same index. Only the one sent to
+/// admins should be marked as forwarded.
+public struct ProposalAddress: Hashable, Sendable {
+    public let messageId: String
+    public let index: Int
+    private let card: String?
+    public init(_ messageId: String, _ index: Int, _ proposal: Proposal) {
+        self.messageId = messageId
+        self.index = index
+        card = proposal.id ?? proposal.key
+    }
+}
+
+/// The server applies every open proposal in the reply. It accepts a separate opt-in
+/// for the draft. Never submit an older card, a forwarded one or an unsupported shape
+/// behind a group button, or try to use an agent that this group cannot create.
+public struct ProposalReview {
+    public let replaced: Set<Int>
+    public let draftReplaced: Bool
+    public let includeDraft: Bool
+    public let pending: [Int]
+    public let canGroup: Bool
+    public let canApply: Bool
+    public let undoDraft: Bool
+    public let undoable: [Int]
+    public let canUndo: Bool
+    public var count: Int { pending.count + (includeDraft ? 1 : 0) }
+    public var undoCount: Int { undoable.count + (undoDraft ? 1 : 0) }
+
+    public init(_ run: Run, messageId: String, replacements: Set<String>, forwarded: Set<ProposalAddress>, admin: Bool, team: [Agent], at date: Date = .now) {
+        let cards = run.proposals
+        let draft = run.agentDraft
+        let order = run.orderedProposals
+        let changed = Set(cards.indices.filter { i in
+            guard cards[i].pending, let key = cards[i].key else { return false }
+            return replacements.contains(key)
+        })
+        replaced = changed
+        draftReplaced = replacements.contains("draft")
+        let creatingDraft = admin && draft?.supported == true && draft?.state == nil && !replacements.contains("draft")
+        includeDraft = creatingDraft
+        let open = order.filter { cards[$0].pending }
+        pending = open
+        let known = !run.isWorking && !messageId.isEmpty && cards.allSatisfy { $0.kind != .unknown }
+        let safe = known && changed.isEmpty && open.allSatisfy { !forwarded.contains(ProposalAddress(messageId, $0, cards[$0])) }
+        canGroup = safe
+        canApply = safe && open.allSatisfy {
+            cards[$0].unmet(in: run, team: team, creatingDraft: creatingDraft, creatingTeams: admin).isEmpty
+        }
+        let undo = order.reversed().filter { cards[$0].state == "applied" && cards[$0].undo != nil }
+        undoable = undo
+        let withDraft = draft?.state == "created" && draft?.undo != nil
+        undoDraft = withDraft
+        canUndo = known && (!withDraft || (admin && draft?.supported == true && draft?.undo?.available(at: date) == true)) &&
+            undo.allSatisfy { cards[$0].canUndo(admin: admin, at: date) }
     }
 }

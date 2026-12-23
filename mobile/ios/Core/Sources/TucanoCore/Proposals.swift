@@ -77,17 +77,56 @@ public struct Proposal: Decodable, Hashable, Sendable {
         channel = c.maybe(.channel)
         agentIds = c.value(.agentIds, [])
         let parsed = Kind(rawValue: c.value(.kind, "")) ?? .unknown
+        func text(_ field: JSON?) -> Bool {
+            guard case .string(let s)? = field else { return false }
+            return !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        func strings(_ key: K) -> Bool {
+            guard let values: [String] = c.maybe(key) else { return false }
+            return values.allSatisfy { text(.string($0)) }
+        }
+        func validChanges(_ fields: [String: JSON]) -> Bool {
+            if let access = fields["grants"] {
+                guard let grants = try? access.decode([String: String].self),
+                      grants.values.allSatisfy({ ["none", "read", "read_write"].contains($0) }) else { return false }
+            }
+            if let folders = fields["folders"] {
+                guard case .array(let list) = folders else { return false }
+                for entry in list {
+                    guard case .object(let folder) = entry, text(folder["path"]), case .bool? = folder["readOnly"] else { return false }
+                }
+            }
+            return true
+        }
         let valid: Bool
         switch parsed {
-        case .agent: valid = agentId?.isEmpty == false && (!changes.isEmpty || !skills.isEmpty)
-        case .routine: valid = routine["name"]?.plain?.isEmpty == false && routine["prompt"] != nil && routine["schedule"] != nil
-        case .routines: valid = !ids.isEmpty && ["enable", "disable", "delete"].contains(action ?? "")
-        case .archive: valid = !agentIds.isEmpty
-        case .channel: valid = !name.isEmpty && (c.maybe(.members) as [String]?) != nil
-        case .team: valid = !agents.isEmpty && agents.allSatisfy { !$0.name.isEmpty }
+        case .agent:
+            let changesPresent = (try? c.decode([String: JSON].self, forKey: .changes)) != nil
+            let validSkills = !c.contains(.skills) || (try? c.decode([SkillChange].self, forKey: .skills)) != nil
+            valid = text(.string(agentId ?? "")) && changesPresent && (!changes.isEmpty || !skills.isEmpty) &&
+                validChanges(changes) && validSkills && skills.allSatisfy { text(.string($0.skillId)) }
+        case .routine:
+            // An empty conversation id posts in the agent's DM.
+            let destination: Bool
+            if case .string? = routine["conversationId"] { destination = true } else { destination = false }
+            let timing: Bool
+            if case .object(let trigger)? = routine["trigger"] {
+                timing = ["webhook", "poll", "quiet"].contains(trigger["kind"]?.plain ?? "")
+            } else if case .object? = routine["schedule"] { timing = routine["trigger"] == nil }
+            else { timing = false }
+            valid = text(routine["name"]) && text(routine["prompt"]) && destination && timing &&
+                (text(routine["agentId"]) || !needs.isEmpty)
+        case .routines:
+            valid = !ids.isEmpty && strings(.ids) && strings(.names) && ids.count == names.count &&
+                ["enable", "disable", "delete"].contains(action ?? "")
+        case .archive: valid = !agentIds.isEmpty && strings(.agentIds) && strings(.names) && agentIds.count == names.count
+        case .channel: valid = text(.string(name)) && strings(.members)
+        case .team:
+            valid = !agents.isEmpty && agents.allSatisfy(\.supported) && (!c.contains(.channel) || text(channel?["name"]))
         case .unknown: valid = false
         }
-        kind = valid ? parsed : .unknown
+        let knownState = !c.contains(.state) || ["applied", "dismissed", "undone"].contains(state ?? "")
+        kind = valid && knownState && (!c.contains(.needs) || strings(.needs)) ? parsed : .unknown
     }
 
     public var pending: Bool { state == nil }
@@ -109,21 +148,26 @@ public struct Proposal: Decodable, Hashable, Sendable {
         }
     }
 
+    public func matches(_ other: Proposal) -> Bool {
+        if id != nil || other.id != nil { return id == other.id }
+        return key != nil && key == other.key
+    }
+
     public func canUndo(admin: Bool, at date: Date = .now) -> Bool {
         state == "applied" && kind != .unknown && (admin || !forAdmin) && undo?.available(at: date) == true
     }
 
     /// Agents made by this reply have to be created first. A matching name elsewhere only counts
     /// when it identifies exactly one existing agent and no card here is about to create it.
-    public func unmet(in run: Run?, team: [Agent]) -> [String] {
+    public func unmet(in run: Run?, team: [Agent], creatingDraft: Bool = false, creatingTeams: Bool = false) -> [String] {
         needs.filter { name in
             func same(_ candidate: String) -> Bool { candidate.lowercased() == name.lowercased() }
             let draft = run?.agentDraft
             let matches = (run?.proposals ?? []).filter { $0.kind == .team && $0.agents.contains { same($0.name) } }
             if let draft, same(draft.name), draft.state == "created", draft.agentId != nil { return false }
             if matches.contains(where: { $0.state == "applied" }) { return false }
-            if let draft, same(draft.name), draft.state == nil { return true }
-            if matches.contains(where: \.pending) { return true }
+            if let draft, same(draft.name), draft.state == nil { return !creatingDraft }
+            if matches.contains(where: \.pending) { return !creatingTeams }
             return team.filter { !$0.archived && $0.kind != "tuca" && same($0.name) }.count != 1
         }
     }
@@ -173,18 +217,13 @@ extension Message {
         }
         for i in incoming.proposals.indices where old.proposals.indices.contains(i) {
             let prior = old.proposals[i], next = incoming.proposals[i]
-            guard prior.state != nil, prior.id == next.id, prior.id != nil || prior.key == next.key,
+            guard prior.state != nil, prior.matches(next),
                   next.pending || prior.state == "undone" else { continue }
             incoming.proposals[i] = prior
         }
         var updated = self
         updated.run = incoming
         return updated
-    }
-
-    public func replaces(_ proposal: Proposal, of earlier: Message) -> Bool {
-        guard conversationId == earlier.conversationId, at > earlier.at, let key = proposal.key else { return false }
-        return run?.proposals.contains { $0.key == key } == true
     }
 }
 

@@ -367,6 +367,7 @@ struct CharacterPicker: View {
 struct DraftCard: View {
     let message: Message
     let draft: AgentDraft
+    let replaced: Bool
     @Environment(Store.self) private var store
     @State private var open = false
     @State private var busy = false
@@ -374,7 +375,6 @@ struct DraftCard: View {
 
     var body: some View {
         let created = draft.agentId.flatMap(store.agent)
-        let replaced = store.timeline(message.conversationId).contains { $0.at > message.at && $0.run?.agentDraft != nil }
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Theme.agent(draft.color)).frame(width: 44, height: 44)
@@ -400,7 +400,9 @@ struct DraftCard: View {
             }
             if let t = draft.task, !t.isEmpty { Text("Primeira tarefa: “\(t)”").font(.caption).foregroundStyle(Theme.text3) }
             if let error { Text(error).font(.caption).foregroundStyle(Theme.danger) }
-            if draft.state == "created" {
+            if !draft.supported {
+                FullAppDecision()
+            } else if draft.state == "created" {
                 HStack {
                     Pill(text: created.map { String(localized: "\($0.name) entrou no time") } ?? String(localized: "criado"), color: Theme.good)
                     Spacer()

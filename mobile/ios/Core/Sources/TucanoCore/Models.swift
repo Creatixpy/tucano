@@ -357,6 +357,7 @@ public struct Approval: Decodable, Identifiable, Hashable, Sendable {
     public var conversationId: String
     public var messageId: String
     public var connectorId: String
+    public var computerOwner: String?
     public var account: String? // a personal account may only be used and decided by that person
     public var connectorName: String
     public var tool: String
@@ -375,7 +376,7 @@ public struct Approval: Decodable, Identifiable, Hashable, Sendable {
     public var decidedBy: String? // the person who decided it
     public var behalf: String? // what it's for, when not a person's message: "rotina da Ana"
 
-    enum K: String, CodingKey { case id, agentId, conversationId, messageId, connectorId, account, connectorName, tool, args, why, highRisk, state, outcome, reason, result, checked, sources, createdAt, expiresAt, requestedBy, decidedBy, behalf }
+    enum K: String, CodingKey { case id, agentId, conversationId, messageId, connectorId, account, computerOwner, connectorName, tool, args, why, highRisk, state, outcome, reason, result, checked, sources, createdAt, expiresAt, requestedBy, decidedBy, behalf }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: K.self)
         id = try c.decode(String.self, forKey: .id)
@@ -384,6 +385,7 @@ public struct Approval: Decodable, Identifiable, Hashable, Sendable {
         messageId = c.value(.messageId, "")
         connectorId = c.value(.connectorId, "")
         account = c.maybe(.account)
+        computerOwner = c.maybe(.computerOwner)
         connectorName = c.value(.connectorName, "")
         tool = c.value(.tool, "")
         args = c.value(.args, [:])
@@ -554,6 +556,7 @@ public struct AgentDraft: Decodable, Hashable, Sendable {
     public var maxRoutines: Int?
     public var auto: Bool
     public var undo: ProposalUndo?
+    public let supported: Bool
     enum K: String, CodingKey { case id, name, role, color, instructions, modelId, effort, web, grants, task, reason, state, agentId, rehearsal, maxRoutines, auto, undo }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: K.self)
@@ -574,6 +577,10 @@ public struct AgentDraft: Decodable, Hashable, Sendable {
         reason = c.maybe(.reason)
         state = c.maybe(.state)
         agentId = c.maybe(.agentId)
+        let access: [String: String]? = c.maybe(.grants)
+        supported = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            (try? c.decode(String.self, forKey: .instructions)) != nil && (try? c.decode(Bool.self, forKey: .web)) != nil &&
+            access?.values.allSatisfy { ["none", "read", "read_write"].contains($0) } == true
     }
 }
 
@@ -718,7 +725,7 @@ public struct Snapshot: Decodable, Sendable {
         agents = c.value(.agents, [])
         conversations = c.value(.conversations, [])
         messages = c.value(.messages, [])
-        approvals = c.value(.approvals, [])
+        approvals = c.value(.approvals, [JSON]()).compactMap { try? $0.decode(Approval.self) }
         routines = c.value(.routines, [])
         memories = c.value(.memories, [])
         connectors = c.value(.connectors, [])
@@ -836,7 +843,7 @@ public struct Inbox: Decodable, Hashable, Sendable {
     enum K: String, CodingKey { case approvals, questions, proposals, documents }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: K.self)
-        approvals = c.value(.approvals, [])
+        approvals = c.value(.approvals, [JSON]()).compactMap { try? $0.decode(Approval.self) }
         questions = c.value(.questions, [])
         documents = c.value(.documents, [JSON]()).compactMap { try? $0.decode(WaitingDocument.self) }
         var seen = Set<String>()

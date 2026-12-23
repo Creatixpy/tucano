@@ -45,6 +45,17 @@ public struct MessageIndex {
     public func replies(to root: String) -> Int { threads[root]?.ids.count ?? 0 }
     public func lastReply(to root: String) -> Message? { threads[root]?.latest.flatMap { messages[$0] } }
 
+    /// One scan of later replies, including threads, for all cards under this message.
+    public func replacements(for message: Message) -> Set<String> {
+        var result = Set<String>()
+        for id in conversations[message.conversationId]?.ids ?? [] {
+            guard let newer = messages[id], newer.at > message.at, let run = newer.run else { continue }
+            if run.agentDraft != nil { result.insert("draft") }
+            result.formUnion(run.proposals.compactMap(\.key))
+        }
+        return result
+    }
+
     public func timeline(_ id: String, flat: Bool) -> [Message] {
         (conversations[id]?.ids ?? []).compactMap { key in
             guard let m = messages[key], flat || m.threadId == nil else { return nil }

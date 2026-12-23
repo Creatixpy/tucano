@@ -74,6 +74,8 @@ struct ApprovalCard: View {
         case "pending", "expired": Pill(text: String(localized: "venceu"))
         default: Pill(text: approval.state)
         }
+        if approval.result == "not_run" { Text("Não executado").font(.caption).foregroundStyle(Theme.text2) }
+        if approval.result == "error" { Text("Falhou").font(.caption).foregroundStyle(Theme.danger) }
         if let details = approval.outcome ?? approval.reason { Text(details).font(.caption).foregroundStyle(Theme.text2) }
         if let person = approval.decidedBy, store.isShared {
             Text(store.name(ofPerson: person)).font(.caption).foregroundStyle(Theme.text3)

@@ -62,7 +62,7 @@ final class Store {
     private var approvalEvents: [Approval] = []
     private(set) var decidingApprovals: Set<String> = []
     private(set) var decidingProposals: Set<String> = []
-    private(set) var forwarded: Set<String> = []
+    private(set) var forwarded: Set<ProposalAddress> = []
     var approvals: [Approval] { Approval.merged(approvalEvents, inbox: inbox, you: you) }
     var routines: [Routine] = []
     var memories: [Memory] = []
@@ -246,7 +246,11 @@ final class Store {
             settings = snap.settings
             agents = snap.agents
             conversations = snap.conversations
-            approvalEvents = Approval.merged(snap.approvals, inbox: nil, you: snap.you, previous: you == snap.you ? approvalEvents : [])
+            if you != snap.you { forwarded = [] }
+            let visible = Set(snap.approvals.map(\.id))
+            // Pending inbox-only records disappear as soon as the server withdraws them.
+            approvalEvents = Approval.merged(snap.approvals, inbox: snap.inbox, you: snap.you, previous: you == snap.you ? approvals : [])
+                .filter { visible.contains($0.id) || !$0.isPending }
             routines = snap.routines
             memories = snap.memories
             connectors = snap.connectors
@@ -474,13 +478,15 @@ final class Store {
         return (inbox?.proposals ?? []).filter { item in
             guard item.proposal?.state == nil else { return false }
             guard let cards = messages[item.messageId]?.run?.proposals, cards.indices.contains(item.index) else { return true }
-            return cards[item.index].pending
+            guard let proposal = item.proposal else { return false }
+            return cards[item.index].pending && cards[item.index].matches(proposal)
         }
     }
 
-    func replaced(_ p: Proposal, in message: Message) -> Bool {
+    func review(_ run: Run, in message: Message) -> ProposalReview {
         _ = revision
-        return index.timeline(message.conversationId, flat: true).contains { $0.replaces(p, of: message) }
+        return ProposalReview(run, messageId: message.id, replacements: index.replacements(for: message),
+                              forwarded: forwarded, admin: isAdmin, team: team)
     }
 
     /// Questions agents asked this person (or that wait for their yes to ask someone else).
@@ -768,22 +774,31 @@ final class Store {
     func changeProposal(_ messageId: String, _ action: ProposalAction) async throws -> ProposalsResult? {
         try beginProposal(messageId)
         defer { decidingProposals.remove(messageId) }
+        let cards = messages[messageId]?.run?.proposals ?? []
+        func markForwarded(_ index: Int) {
+            guard cards.indices.contains(index), cards[index].forAdmin else { return }
+            forwarded.insert(ProposalAddress(messageId, index, cards[index]))
+        }
         let params = action.params(messageId)
         switch action {
         case .applyAll, .undoAll:
             let result = try await request(action.method, params, as: ProposalsResult.self)
-            for index in result.forwarded { forwarded.insert("\(messageId):\(index)") }
+            for index in result.forwarded { markForwarded(index) }
             return result
         default:
             do {
-                try await request(action.method, params)
+                let result = try await request(action.method, params)
+                if case .apply(let index, _) = action {
+                    guard case .object(let data)? = result else { throw Refusal(String(localized: "Resposta vazia do servidor.")) }
+                    if !isAdmin, data["forwarded"] == .bool(true) { markForwarded(index) }
+                }
             } catch let refusal as Refusal {
                 // Single-card forwarding is an RPC refusal in the current protocol. Only the
                 // server's explicit acknowledgement counts; connection and other errors surface.
                 guard case .apply(let index, _) = action, !isAdmin, !refusal.offline,
                       ["Só um admin aplica isso: os admins foram avisados.", "Only an admin can apply this: the admins were told.",
-                       "Bunu yalnızca bir yönetici uygulayabilir: yöneticilere haber verildi."].contains(refusal.why) else { throw refusal }
-                forwarded.insert("\(messageId):\(index)")
+                       "Bunu yalnızca bir yönetici uygulayabilir: yöneticilere haber verildi."].contains(refusal.why.trimmingCharacters(in: .whitespacesAndNewlines)) else { throw refusal }
+                markForwarded(index)
             }
             return nil
         }

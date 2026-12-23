@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'vitest'
-import data from '../../../../fixtures/decisions.json'
+import { data, cardMessage } from './decisions'
 import { accessChoices, adminCard, approvalParams, approvalsFor, batchResult, forwardedCards, keepSettled, mayDecide, mergeApprovals, orderedIndexes, pendingApprovals, replacedCards, requirements, supported, target, wasForwarded } from '../Cards'
 import { Approval, Inbox, Message, Proposal, Run } from '../Models'
 import { Incoming } from '../Wire'
 
 describe('proposal cards on the wire', () => {
-  const message = Message.decode(data.message)
+  const message = cardMessage(data.message)
   const cards = message.run!.proposals
 
   test('decodes every kind and keeps the wire index when presenting dependencies first', () => {
@@ -23,8 +23,8 @@ describe('proposal cards on the wire', () => {
   })
 
   test('supports singular and mixed cards, with unknown or malformed entries taking no actions', () => {
-    expect(Message.decode(data.legacy).run?.proposals[0].kind).toBe('channel')
-    const list = Message.decode(data.mixed).run!.proposals
+    expect(cardMessage(data.legacy).run?.proposals[0].kind).toBe('channel')
+    const list = cardMessage(data.mixed).run!.proposals
     expect(list[0]).toMatchObject({ auto: true, state: 'applied', undoUntil: 4102444800000 })
     expect(list[0].raw.undo).toBeUndefined()
     expect(list.map(supported)).toEqual([true, false, true])
@@ -33,15 +33,18 @@ describe('proposal cards on the wire', () => {
     expect(run.proposals.map(supported)).toEqual([false, false, true])
     expect(supported(new Proposal({ kind: 'channel', name: 'ok', members: [], state: 'future' }))).toBe(false)
     expect(Run.decode({ proposals: [], proposal: data.legacy.run.proposal }).proposals).toEqual([])
+    expect(supported(new Proposal({ kind: 'agent', agentId: 'lia', changes: { grants: { issues: 'unknown' } } }))).toBe(false)
+    expect(supported(new Proposal({ kind: 'agent', agentId: 'lia', changes: { folders: [{ path: '/private' }] } }))).toBe(false)
+    expect(supported(new Proposal({ kind: 'routine', routine: { name: 'Daily', conversationId: '', agentId: 'lia', prompt: 'Prepare', schedule: { time: '09:00' } } }))).toBe(true)
   })
 
   test('keeps a draft alongside the proposals and cannot reopen a settled card or an undone draft', () => {
-    const current = Message.decode({ ...data.mixed, run: { ...data.mixed.run, agentDraft: { name: 'Ana', state: 'undone', auto: true } } })
-    const pending = Message.decode({ ...data.mixed, run: { proposals: [{ kind: 'channel', id: 'settled', name: 'done', members: [] }], agentDraft: { name: 'Ana' } } })
+    const current = cardMessage({ ...data.mixed, run: { ...data.mixed.run, agentDraft: { name: 'Ana', state: 'undone', auto: true } } })
+    const pending = cardMessage({ ...data.mixed, run: { proposals: [{ kind: 'channel', id: 'settled', name: 'done', members: [] }], agentDraft: { name: 'Ana' } } })
     const kept = keepSettled(pending, current)
     expect(kept.run?.proposals[0].state).toBe('applied')
     expect(kept.run?.agentDraft?.state).toBe('undone')
-    const replacement = Message.decode({ ...data.mixed, run: { proposals: [{ kind: 'channel', id: 'replacement', name: 'done', members: [] }] } })
+    const replacement = cardMessage({ ...data.mixed, run: { proposals: [{ kind: 'channel', id: 'replacement', name: 'done', members: [] }] } })
     expect(keepSettled(replacement, current).run?.proposals[0].state).toBeNull()
     const later = message.copy({ id: 'later', at: message.at + 1, run: new Run({ proposals: [cards[0]] }) })
     expect(replacedCards(message, [message, later])).toEqual(new Set([target(cards[0])]))

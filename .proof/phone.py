@@ -42,7 +42,7 @@ def wait_for(label, seconds=22):
 deadline=time.monotonic()+150
 while time.monotonic()<deadline:
     rows=view()
-    if includes(rows,'release review together'): break
+    if includes(rows,'release review together') and not includes(rows,'Needs you') and not includes(rows,'Activity'): break
     if tap(rows,'Connect','Deal, continue','Skip','Continue','Get started'): continue
     if includes(rows,'planning') and tap(rows,'#?planning(,.*)?'): continue
     if tap(rows,'Chats(,.*)?'): continue
@@ -55,3 +55,47 @@ print('Opened the planning conversation.')
 if not Path('mobile/fixtures/decisions.json').exists():
     print('Baseline captured')
     sys.exit()
+import json, sqlite3
+
+demo=json.loads((Path(os.environ['RUNNER_TEMP'])/'demo.json').read_text())
+db=sqlite3.connect('file:'+demo['home']+'/tucano.db?mode=ro',uri=True)
+def has_channel():
+    return bool(db.execute("SELECT 1 FROM conversations WHERE name='release'").fetchone())
+
+def wait_db(predicate):
+    for _ in range(40):
+        if predicate():return
+        time.sleep(.3)
+    shot('did-not-save')
+    raise RuntimeError('The server did not record the requested decision.')
+
+def press(label):
+    rows=wait_for(label)
+    if not tap(rows, label):
+        shot('missing')
+        raise RuntimeError('Could not press '+label)
+
+def scroll_up():
+    adb('shell','input','swipe',500,460,500,1670,480)
+    time.sleep(1)
+
+press('Review proposal')
+wait_for('Apply')
+shot('proposal')
+assert not has_channel()
+press('Apply')
+wait_db(has_channel)
+shot('applied')
+press('Review proposal')
+press('Undo')
+wait_db(lambda:not has_channel())
+shot('undone')
+for _ in range(3):
+    if includes(view(),'Ask before each use'):break
+    scroll_up()
+shot('access')
+press('Ask before each use')
+wait_db(lambda:db.execute("SELECT state FROM approvals WHERE id='permission'").fetchone()[0]=='approved')
+wait_db(lambda:'issues' in str(db.execute("SELECT ask_first FROM agents WHERE handle='lia'").fetchone()[0]))
+shot('approved')
+print('Applied the channel, undid it, and granted access with confirmation for each use.')

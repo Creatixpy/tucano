@@ -4,7 +4,7 @@ import { createContext, useContext, useSyncExternalStore } from 'react'
 import { delay } from '../core/L'
 import { Link } from '../core/Link'
 import { MessageIndex } from '../core/MessageIndex'
-import { adminCard, approvalParams, batchResult, forwardedCards, keepSettled, mayDecide, mergeApprovals, pendingApprovals, replacedCards, sameCard, supported, target, wasForwarded, type BatchAction, type BatchResult, type SingleAction } from '../core/Cards'
+import { adminCard, approvalParams, batchResult, cardKey, forwardedCards, keepSettled, mayDecide, mergeApprovals, pendingApprovals, replacedCards, sameCard, supported, target, wasForwarded, type BatchAction, type BatchResult, type SingleAction } from '../core/Cards'
 import { pushHandle } from '../core/Push'
 import { Outgoing } from '../core/Outgoing'
 import {
@@ -22,6 +22,7 @@ import {
   type DecodableLike,
   DecodingError,
   decodeWith,
+  deepEqual,
   Inbox,
   type InboxProposal,
   Proposal,
@@ -119,6 +120,7 @@ export class Store {
   // Shared by the chat, Today and the inbox. Two visible copies must not send two decisions.
   private deciding = new Set<string>()
   private sentCards = new Set<string>()
+  private settledInboxCards = new Set<string>()
 
   // MARK: observation
   private listeners = new Set<() => void>()
@@ -193,6 +195,7 @@ export class Store {
       this.approvalView = undefined
       this.deciding.clear()
       this.sentCards.clear()
+      this.settledInboxCards.clear()
       this.s.agents = []
       this.s.conversations = []
       this.s.routines = []
@@ -734,11 +737,13 @@ export class Store {
    */
   canDecide(a: Approval): boolean {
     const current = this.approvals.find((x) => x.id === a.id)
-    return !!current && current.tool === a.tool && current.connectorId === a.connectorId && mayDecide(current, this.you, this.inbox)
+    return !!current && current.tool === a.tool && current.connectorId === a.connectorId && current.account === a.account &&
+      current.highRisk === a.highRisk && deepEqual(current.args, a.args) && mayDecide(current, this.you, this.inbox)
   }
 
   get pendingProposals(): InboxProposal[] {
-    return this.isAdmin ? forwardedCards(this.inbox?.proposals ?? [], this.stored) : []
+    if (!this.isAdmin) return []
+    return forwardedCards(this.inbox?.proposals ?? [], this.stored).filter((p) => !this.settledInboxCards.has(cardKey(p.id, p.index, p.proposal)))
   }
 
   /** Questions agents asked this person. */
@@ -870,11 +875,11 @@ export class Store {
   }
 
   forwarded(id: string, index: number, card: Proposal): boolean {
-    return this.sentCards.has(JSON.stringify([id, index, card.id ?? target(card)]))
+    return this.sentCards.has(cardKey(id, index, card))
   }
 
   private markForwarded(id: string, index: number, card: Proposal): void {
-    this.sentCards.add(JSON.stringify([id, index, card.id ?? target(card)]))
+    this.sentCards.add(cardKey(id, index, card))
   }
 
   async decideProposal(messageId: string, index: number, card: Proposal, action: SingleAction, instructions?: string): Promise<void> {
@@ -883,7 +888,7 @@ export class Store {
     const current = message?.run?.proposals[index] ?? forwarded?.proposal
     const undo = action === 'undoProposal'
     const forAdmin = !this.isAdmin && adminCard(card)
-    if (!messageId || index < 0 || !current || !sameCard(card, current) || !supported(current) ||
+    if (!messageId || !Number.isSafeInteger(index) || index < 0 || !current || !deepEqual(card.raw, current.raw) || !supported(current) ||
       (undo ? current.state !== 'applied' || Date.now() >= current.undoUntil || forAdmin : !!current.state ||
         this.forwarded(messageId, index, card) || (message && replacedCards(message, this.stored.values()).has(target(card)))))
       throw new Refusal(t('Esta proposta não está mais disponível.'))
@@ -900,8 +905,10 @@ export class Store {
         }
         throw e
       }
-      if (forwarded && this.inbox)
+      if (forwarded && this.inbox) {
+        this.settledInboxCards.add(cardKey(messageId, index, card))
         this.inbox = this.inbox.copy({ proposals: this.inbox.proposals.filter((p) => p.id !== messageId || p.index !== index) })
+      }
       this.settleCard(messageId, index, card, undo ? 'undone' : action === 'dismissProposal' ? 'dismissed' : 'applied')
     })
   }
@@ -920,7 +927,7 @@ export class Store {
     const current = this.stored.get(message.id)
     const cards = current?.run?.proposals
     const undo = action === 'undoProposals'
-    if (!current?.run || !cards || cards.length !== message.run?.proposals.length || cards.some((p, i) => !sameCard(p, message.run?.proposals[i])))
+    if (!current?.run || !cards || !deepEqual(cards, message.run?.proposals) || !deepEqual(current.run.agentDraft, message.run?.agentDraft))
       throw new Refusal(t('Esta proposta não está mais disponível.'))
     const replaced = replacedCards(current, this.stored.values())
     // A batch RPC acts on the whole reply. Never include unknown, superseded or invisible changes.
@@ -929,7 +936,7 @@ export class Store {
       (draft && (replaced.has('draft') || !this.isAdmin && action === 'applyProposals')) ||
       (undo && current.run.agentDraft?.state === 'created' && !this.isAdmin)) throw new Refusal(t('Revise cada proposta separadamente.'))
     return this.once('proposal:' + message.id, async () => {
-      const raw = await this.request(action, { messageId: message.id, ...(!undo && draft ? { draft: true } : {}) })
+      const raw = await this.request(action, { messageId: message.id, ...(!undo ? { draft } : {}) })
       if (action === 'dismissProposals') {
         cards.forEach((p, i) => { if (!p.state) this.settleCard(message.id, i, p, 'dismissed') })
         return null

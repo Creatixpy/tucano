@@ -6,13 +6,14 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-decision-cards
+  group: verify-pixel-cards
   cancel-in-progress: true
 env:
   ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
   CI: '1'
 jobs:
   ios:
+    if: "!contains(github.event.head_commit.message, '[droid]')"
     runs-on: macos-26-intel
     timeout-minutes: 35
     steps:

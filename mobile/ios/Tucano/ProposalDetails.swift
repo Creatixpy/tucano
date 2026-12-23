@@ -38,6 +38,7 @@ struct ProposalDetails: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let reason = proposal.reason, !reason.isEmpty { Text(reason).foregroundStyle(Theme.text2) }
             switch proposal.kind {
             case .agent: agentChanges
             case .team: team
@@ -56,6 +57,9 @@ struct ProposalDetails: View {
                     Text(savedName(i, fallback: proposal.ids[i]))
                 }
             case .unknown: Text("Use o Tucano completo pra revisar esta proposta.").foregroundStyle(Theme.text2)
+            }
+            if !proposal.needs.isEmpty {
+                Text("Depende de \(proposal.needs.joined(separator: ", "))").font(.caption.weight(.semibold)).foregroundStyle(Theme.text2)
             }
         }
         .font(.callout).textSelection(.enabled)
@@ -85,23 +89,11 @@ struct ProposalDetails: View {
     private var team: some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(proposal.agents.indices, id: \.self) { i in
-                let draft = proposal.agents[i]
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(draft.name).font(.headline)
-                    if !draft.role.isEmpty { Text(draft.role).foregroundStyle(Theme.text2) }
-                    Text(draft.instructions)
-                    Text("\(Models.label(draft.modelId)) · \(draft.effort) · \(draft.color)").font(.caption)
-                    Text(draft.web ? "Web ligada" : "Sem web").font(.caption)
-                    Text(grants(draft.grants)).font(.caption)
-                    if let max = draft.maxRoutines { Text("Máximo de rotinas: \(max)").font(.caption) }
-                    if let task = draft.task { Text("Primeira tarefa: “\(task)”").font(.caption) }
-                    if let rehearsal = draft.rehearsal { field(String(localized: "Ensaio (nada foi enviado)"), rehearsal) }
-                    if let reason = draft.reason { Text(reason).font(.caption).foregroundStyle(Theme.text2) }
-                }
+                ProposalDraftDetails(draft: proposal.agents[i])
                 if i < proposal.agents.count - 1 { Divider() }
             }
             if let c = proposal.channel {
-                if let name = c["name"]?.plain { Text("#\(name)").font(.headline) }
+                if let name = c["name"]?.plain { Text(verbatim: "#\(name)").font(.headline) }
                 channel(c["topic"]?.plain, threaded: c["threads"] == .bool(true))
             }
         }
@@ -157,7 +149,10 @@ struct ProposalDetails: View {
             var parts = [kind == "webhook" ? "Webhook" : (trigger["tool"]?.plain ?? kind)]
             if let id = trigger["connectorId"]?.plain { parts.append(store.connectors.first { $0.id == id }?.name ?? id) }
             if let every = trigger["everyMinutes"]?.plain { parts.append("\(every) min") }
-            if let args = trigger["args"] { parts.append(display(args, for: "args")) }
+            if kind == "poll", let args = trigger["args"] { parts.append(display(args, for: "args")) }
+            if case .bool(let history)? = trigger["includeHistory"] {
+                parts.append(history ? String(localized: "Com histórico da conversa") : String(localized: "Sem histórico da conversa"))
+            }
             return parts.joined(separator: " · ")
         }
         if key == "scope" { return value.plain == "channel" ? String(localized: "Do canal") : String(localized: "Só pra mim") }
@@ -176,17 +171,8 @@ struct ProposalDetails: View {
         }
     }
 
-    private func grants(_ grants: [String: String]) -> String {
-        grants.keys.sorted().map { id in
-            let name = store.connectors.first { $0.id == id }?.name ?? id
-            let level = grants[id] ?? ""
-            let access = level == "read_write" ? String(localized: "leitura e escrita") : level == "read" ? String(localized: "leitura") : level
-            return "\(name) (\(access))"
-        }.joined(separator: ", ").ifEmpty(String(localized: "Sem conectores"))
-    }
-
     private func display(_ value: JSON, for key: String) -> String {
-        if key == "grants", let access = try? value.decode([String: String].self) { return grants(access) }
+        if key == "grants", let access = try? value.decode([String: String].self) { return store.proposedAccess(access) }
         if key == "modelId" || key == "fallbackModelId", let model = value.plain { return Models.label(model) }
         if key == "folders", case .array(let list) = value {
             return list.compactMap { entry -> String? in
@@ -227,5 +213,41 @@ struct ProposalDetails: View {
         case "scope": String(localized: "De quem é")
         default: key
         }
+    }
+}
+
+extension Store {
+    func proposedAccess(_ grants: [String: String]) -> String {
+        grants.keys.sorted().map { id in
+            let name = connectors.first { $0.id == id }?.name ?? id
+            let level = grants[id] ?? ""
+            let access = level == "read_write" ? String(localized: "leitura e escrita") : level == "read" ? String(localized: "leitura") : level
+            return "\(name) (\(access))"
+        }.joined(separator: ", ").ifEmpty(String(localized: "Sem conectores"))
+    }
+}
+
+/// The same fields for a proposed team and a standalone draft in a batch.
+struct ProposalDraftDetails: View {
+    let draft: AgentDraft
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(draft.name).font(.headline)
+            if !draft.role.isEmpty { Text(draft.role).foregroundStyle(Theme.text2) }
+            Text(draft.instructions)
+            Text(verbatim: "\(Models.label(draft.modelId)) · \(draft.effort) · \(draft.color)").font(.caption)
+            Text(draft.web ? "Web ligada" : "Sem web").font(.caption)
+            Text(store.proposedAccess(draft.grants)).font(.caption)
+            if let max = draft.maxRoutines { Text("Máximo de rotinas: \(max)").font(.caption) }
+            if let task = draft.task { Text("Primeira tarefa: “\(task)”").font(.caption) }
+            if let rehearsal = draft.rehearsal {
+                Text("Ensaio (nada foi enviado)").font(.caption.weight(.semibold)).foregroundStyle(Theme.text2)
+                Text(rehearsal)
+            }
+            if let reason = draft.reason { Text(reason).font(.caption).foregroundStyle(Theme.text2) }
+        }
+        .font(.callout).textSelection(.enabled)
     }
 }
