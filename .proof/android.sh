@@ -1,4 +1,5 @@
 set -euo pipefail
+export DEMO_ARCHIVE=1
 source .proof/demo.sh
 adb reverse tcp:7337 tcp:7337
 adb reverse tcp:8081 tcp:8081

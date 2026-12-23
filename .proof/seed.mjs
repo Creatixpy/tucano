@@ -38,6 +38,9 @@ const info = { home, token, port, lia, theo, c, channels }
 if(!process.env.DESKTOP) {
   db.prepare("UPDATE conversations SET name='planning' WHERE id=?").run(c)
   const say=(id,text,run,at)=>db.prepare("INSERT INTO messages (id,conversation_id,author_kind,author_id,text,at,run) VALUES (?,?,'agent',?,?,?,?)").run(id,c,lia,text,at,JSON.stringify({status:'done',steps:[],endedAt:at,...run}))
+  if(process.env.DEMO_ARCHIVE) {
+    say('m-archive','Should we retire the old test agent?',{proposals:[{id:'archive-demo',kind:'archive',agentIds:[theo],names:['Theo'],reason:'The old test cycle is complete.'}]},now-180000)
+  }
   say('m-access','I need access to the issue tracker.',{approvalId:'permission',status:'waiting_approval'},now - 90000)
   db.prepare("INSERT INTO approvals (id,hash,agent_id,conversation_id,message_id,connector_id,connector_name,tool,args,why,high_risk,state,created_at,expires_at,requested_by) VALUES (?,?,?,?,?,?,?,?,?,?,0,'pending',?,?,?)").run('permission','demo-request',lia,c,'m-access','issues','Issues','request_access',JSON.stringify({level:'read_write',noReadOnly:true}),'Update the release checklist.',now-90000,now+3600000,owner)
   say('m-channel','Let’s keep the release review together.',{proposals:[{id:'channel-demo',kind:'channel',name:'release',members:[lia,theo],topic:'Review the next release',threads:true,reason:'Keep reviews in one place.'}]},now-60000)

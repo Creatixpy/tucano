@@ -52,6 +52,9 @@ else:
     raise RuntimeError('The planning conversation did not open')
 if Path('mobile/fixtures/decisions.json').exists():
     wait_for('Review proposal')
+    if os.environ.get('DEMO_ARCHIVE'):
+        adb('shell','input','swipe',490,1550,490,470,550)
+        time.sleep(1.5)
     time.sleep(1.5)
 shot('chat')
 print('Opened the planning conversation.')
@@ -74,7 +77,7 @@ def wait_db(predicate):
 
 def press(label):
     rows=wait_for(label)
-    if not tap(rows, label):
+    if not tap(list(reversed(rows)), label):
         shot('missing')
         raise RuntimeError('Could not press '+label)
 
@@ -105,3 +108,33 @@ wait_db(lambda:'issues' in str(db.execute("SELECT ask_first FROM agents WHERE ha
 wait_for('approved')
 shot('approved')
 print('Applied the channel, undid it, and granted access with confirmation for each use.')
+
+if os.environ.get('DEMO_ARCHIVE'):
+    for _ in range(4):
+        if includes(view(),'retire the old test agent'):break
+        scroll_up()
+    wait_for('retire the old test agent')
+    shot('history')
+    press('Review proposal')
+    press('Apply')
+    wait_for('Confirm')
+    def archived():
+        return bool(db.execute("SELECT archived FROM agents WHERE handle='theo'").fetchone()[0])
+    assert not archived()
+    shot('confirm')
+    press('Cancel')
+    wait_for('Apply')
+    assert not archived()
+    press('Apply')
+    press('Confirm')
+    wait_db(archived)
+    wait_for('Applied')
+    print('Confirmed the archive only after first cancelling, then confirming it.')
+    for _ in range(4):
+        if includes(view(),'retire the old test agent'):break
+        scroll_up()
+    press('Review proposal')
+    press('Undo')
+    wait_db(lambda:not archived())
+    wait_for('Undone')
+    print('Confirmed the original agent is active again.')
