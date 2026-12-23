@@ -2,9 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Keyboard, LayoutAnimation, Platform, Pressable, ScrollView, Switch, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { delay } from '../core/L';
-import { type Approval, type JSON, type Message, encodeJSON, plain } from '../core/Models';
-import { accessChoices, approvalsFor, isOpen, mayRemember, needsFullApp, type AccessChoice } from '../core/Cards';
-import { youOpenInApp } from './YouForms';
+import { type Approval, type JSON, encodeJSON, plain } from '../core/Models';
 import { Route, useNav } from '../app/Nav';
 import { Refusal, useStore, type Store } from '../app/Store';
 import { Emphasized, markdownSafe } from '../app/TabBar';
@@ -34,118 +32,6 @@ function haptic(kind: 'confirm' | 'reject'): void {
   }
 }
 
-/** A legacy or unsupported request still has an authenticated route to the full app. */
-export function FullAppButton() {
-  const store = useStore();
-  return <SoftButton title={t('Abrir no Tucano completo')} onClick={() => { store.page = store.server.origin.replace(/\/+$/, '') + '/'; }} />;
-}
-
-export function MessageApprovals({ message }: { message: Message }) {
-  const store = useStore();
-  const T = useTheme();
-  const approvals = approvalsFor(message, store.approvals);
-  if (!approvals.length && message.run?.status === 'waiting_approval') return (
-    <View style={[card(T), { alignSelf: 'stretch', gap: 8 }]}>
-      <Text style={[body(15), { color: T.text2 }]}>{t('Esta aprovação ainda não está disponível aqui.')}</Text>
-      <FullAppButton />
-    </View>
-  );
-  return <>{approvals.map((a) => <ApprovalCard key={a.id} approval={a} />)}</>;
-}
-
-export const specialApproval = (a: Approval) =>
-  a.tool === 'request_access' || a.tool === 'connect_account' || needsFullApp(a);
-
-function AccessCard({ approval: a }: { approval: Approval }) {
-  const store = useStore();
-  const T = useTheme();
-  const agent = store.agent(a.agentId);
-  const name = agent?.name ?? t('Um agente');
-  const [token, setToken] = useState('');
-  const [started, setStarted] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const mine = store.canDecide(a);
-  const busy = store.isDeciding('approval:' + a.id);
-  const choices = accessChoices(a);
-  const connector = store.connectors.find((c) => c.id === a.connectorId);
-  const byToken = connector?.kind === 'remote' && connector.auth === 'token';
-  const connect = a.tool === 'connect_account';
-  const write = a.args.level === 'read_write';
-  const context = approvalContext(store, a);
-  const labels: Record<AccessChoice, string> = {
-    ask: t('Perguntar a cada uso'), allow: t('Liberar sempre'), read: t('Liberar a consulta'), refuse: t('Agora não'),
-  };
-
-  function answer(choice: AccessChoice | 'connect') {
-    if (busy || !mine) return;
-    setError(null);
-    store.launch(async () => {
-      try {
-        if (choice === 'connect') {
-          const url = await store.connectApproval(a, byToken ? token : undefined);
-          setToken('');
-          if (url) {
-            if (!/^https?:\/\//i.test(url)) throw new Refusal(t('Resposta inesperada do servidor.'));
-            youOpenInApp(url);
-          }
-          setStarted(true);
-        } else {
-          await store.decide(a, choice !== 'refuse', null, false, choice === 'ask');
-          haptic('confirm');
-        }
-      } catch (e) {
-        setError(e instanceof Refusal ? e.why : t('Não consegui registrar a decisão. %@', String(e)));
-        haptic('reject');
-      }
-    });
-  }
-  return (
-    <View style={[card(T), { alignSelf: 'stretch', gap: 10 }]}>
-      <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
-        <AgentFace agent={agent} size={36} />
-        <View style={{ flex: 1, gap: 2 }}>
-          <Text style={[body(16, 'bold'), { color: T.text }]}>{connect ? t('Conectar %@', a.connectorName) : t('%@ quer usar %@', name, a.connectorName)}</Text>
-          <Text style={[body(13), { color: T.text3 }]}>{context}</Text>
-        </View>
-      </View>
-      {!!a.why && <Text style={[body(15), { color: T.text }]}>{a.why}</Text>}
-      {!mine ? <Text style={[body(14), { color: T.text2 }]}>{t('Esperando outra pessoa decidir.')}</Text> : (
-        <>
-          {needsFullApp(a) || (connect && !a.connectorId) || (!connect && choices.length < 2) ? (
-            <>
-              <FullAppButton />
-              <QuietButton title={labels.refuse} enabled={!busy} onClick={() => answer('refuse')} />
-            </>
-          ) : connect ? (
-            <>
-              {byToken && !started && (
-                <Field value={token} onValueChange={setToken} singleLine secureTextEntry autoCorrect={false} autoComplete="off"
-                  accessibilityLabel={t('Cole seu token')} placeholder={t('Cole seu token')}
-                  style={{ backgroundColor: T.sunk, borderRadius: 14, padding: 12 }} />
-              )}
-              {started && <Text style={[body(14), { color: T.text2 }]}>{t('Aguardando a conexão da sua conta.')}</Text>}
-              <SoftButton title={t('Conectar minha conta')} color={T.action} text={WHITE} enabled={!busy && (!byToken || !!token.trim())} onClick={() => answer('connect')} />
-              <QuietButton title={labels.refuse} enabled={!busy} onClick={() => answer('refuse')} />
-            </>
-          ) : (
-            <>
-              <Text style={[body(14), { color: a.args.noReadOnly ? T.warn : T.text2 }]}>
-                {write ? a.args.noReadOnly ? t('%@ não tem modo de só leitura. O agente também poderá fazer alterações.', a.connectorName)
-                  : t('Para consultar e fazer alterações.') : t('Só para consultar, sem fazer alterações.')}
-              </Text>
-              {choices.map((choice, i) => (
-                <SoftButton key={choice} title={labels[choice]} enabled={!busy} onClick={() => answer(choice)}
-                  color={i === 0 ? T.action : T.chip} text={i === 0 ? WHITE : T.text} />
-              ))}
-            </>
-          )}
-          {error && <Text accessibilityRole="alert" style={[body(14), { color: T.danger }]}>{error}</Text>}
-        </>
-      )}
-    </View>
-  );
-}
-
 /** An approval waiting: who wants to do what, and the two ways to answer it, each opening the sheet. */
 export function ApprovalCard({ approval }: { approval: Approval }) {
   const store = useStore();
@@ -155,14 +41,6 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
   const agent = store.agent(approval.agentId);
   const mine = store.canDecide(approval);
   const risk = t('alto risco');
-  if (!isOpen(approval)) return (
-    <View style={{ alignSelf: 'stretch', gap: 5 }}>
-      <Text style={[body(14, 'semibold'), { color: T.text2 }]}>{approval.connectorName || approval.toolWords} · {stateLabel(approval.isPending ? 'expired' : approval.state)}</Text>
-      {!!approval.result && approval.result !== 'done' && <Text style={[body(14), { color: T.warn }]}>{approval.result === 'error' ? t('Falhou') : t('Não executado')}</Text>}
-      {!!approval.outcome && <Text style={[body(14), { color: T.text2 }]}>{approval.outcome}</Text>}
-    </View>
-  );
-  if (specialApproval(approval)) return <AccessCard approval={approval} />;
   return (
     <>
       <View style={[card(T), { alignSelf: 'stretch', gap: 12 }]}>
@@ -263,21 +141,20 @@ export function ApprovalSheet({
   const name = agent?.name ?? t('Um agente');
 
   // Decided elsewhere (another phone, the page, someone covering): nothing left to do here.
-  const open = store.canDecide(approval) && !specialApproval(approval);
-  const canAlways = mayRemember(approval) && (store.isAdmin || agent?.raw.owner === store.you);
+  const open = ![...store.approvals, ...(store.inbox?.approvals ?? [])].some((it) => it.id === approval.id && !it.isPending);
   useEffect(() => {
     if (!open) onDismiss();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   function decide(approve: boolean) {
-    if (busy || !open) return;
+    if (busy) return;
     animateNext();
     setBusy(true);
     setError(null);
     store.launch(async () => {
       try {
-        await store.decide(approval, approve, approve ? null : reason.trim(), approve && always && canAlways);
+        await store.decide(approval, approve, approve ? null : reason.trim(), approve && always && !approval.highRisk);
         if (approve && !approval.highRisk) haptic('confirm');
         setBusy(false);
         onDismiss();
@@ -335,7 +212,7 @@ export function ApprovalSheet({
             <Icon name={Icons.GppMaybe} size={18} color={T.text2} />
             <Text style={[body(14), { color: T.text2, flex: 1 }]}>{t('Vale só pra esta ação, com estes valores. Ações de alto risco sempre perguntam.')}</Text>
           </View>
-        ) : !canAlways ? null : (
+        ) : (
           <>
             <Pressable
               onPress={() => {
@@ -529,7 +406,7 @@ export function ApprovalsScreen() {
             {all.map((a, i) => (
               <View key={a.id}>
                 {i > 0 ? <View style={{ height: 1, backgroundColor: T.border, marginLeft: 58 }} /> : null}
-                {isOpen(a) ? <ApprovalCard approval={a} /> : <View style={{ alignSelf: 'stretch', paddingHorizontal: 16, paddingVertical: 11, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                <View style={{ alignSelf: 'stretch', paddingHorizontal: 16, paddingVertical: 11, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                   <AgentFace agent={store.agent(a.agentId)} size={30} />
                   <View style={{ flex: 1, gap: 2 }}>
                     <Text numberOfLines={1} ellipsizeMode="tail" style={[body(15, 'medium'), { color: T.text }]}>
@@ -539,8 +416,8 @@ export function ApprovalsScreen() {
                       {a.outcome ?? a.why}
                     </Text>
                   </View>
-                  <Pill text={stateLabel(a.isPending ? 'expired' : a.state)} color={a.state === 'approved' ? T.good : T.text2} />
-                </View>}
+                  <Pill text={stateLabel(a.state)} color={a.state === 'approved' ? T.good : a.state === 'pending' ? T.accent : T.text2} />
+                </View>
               </View>
             ))}
           </View>

@@ -36,10 +36,7 @@ final class Store {
                 pushTask?.cancel()
                 pushReady = false
                 inbox = nil
-                approvalEvents = []
-                decidingApprovals = []
-                decidingProposals = []
-                forwarded = []
+                approvals = []
                 memories = []
                 people = []
                 routines = []
@@ -59,11 +56,7 @@ final class Store {
     var settings = Settings()
     var agents: [Agent] = []
     var conversations: [Conversation] = []
-    private var approvalEvents: [Approval] = []
-    private(set) var decidingApprovals: Set<String> = []
-    private(set) var decidingProposals: Set<String> = []
-    private(set) var forwarded: Set<ProposalAddress> = []
-    var approvals: [Approval] { Approval.merged(approvalEvents, inbox: inbox, you: you) }
+    var approvals: [Approval] = []
     var routines: [Routine] = []
     var memories: [Memory] = []
     var connectors: [Connector] = []
@@ -246,11 +239,7 @@ final class Store {
             settings = snap.settings
             agents = snap.agents
             conversations = snap.conversations
-            if you != snap.you { forwarded = [] }
-            let visible = Set(snap.approvals.map(\.id))
-            // Pending inbox-only records disappear as soon as the server withdraws them.
-            approvalEvents = Approval.merged(snap.approvals, inbox: snap.inbox, you: snap.you, previous: you == snap.you ? approvals : [])
-                .filter { visible.contains($0.id) || !$0.isPending }
+            approvals = snap.approvals
             routines = snap.routines
             memories = snap.memories
             connectors = snap.connectors
@@ -259,9 +248,7 @@ final class Store {
             artifacts = snap.artifacts
             computers = Dictionary(snap.computers.map { ($0.agentId, $0) }, uniquingKeysWith: { $1 })
             browsers = Dictionary(snap.browsers.map { ($0.agentId, $0) }, uniquingKeysWith: { $1 })
-            var fresh = Dictionary(snap.messages.map { m in
-                (m.id, m.keepingDecisions(from: you == snap.you ? stored[m.id] : nil))
-            }, uniquingKeysWith: { $1 })
+            var fresh = Dictionary(snap.messages.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
             // A revived thread can predate the continuous window by years.
             var bounds = snap.since ?? [:]
             if snap.since == nil {
@@ -290,7 +277,7 @@ final class Store {
             former = snap.former
             you = snap.you
             needsName = snap.needsName
-            inbox = snap.inbox ?? (snap.you == nil ? nil : Inbox())
+            inbox = snap.you == nil ? nil : (snap.inbox ?? Inbox())
             asks = snap.asks
             org = snap.org
             revision += 1
@@ -325,7 +312,7 @@ final class Store {
         case .agent(let a): upsert(&agents, a)
         case .conversation(let c): upsert(&conversations, c)
         case .conversationRemoved(let id): conversations.removeAll { $0.id == id }
-        case .approval(let a): approvalEvents = Approval.merged(approvalEvents + [a], inbox: nil, you: you)
+        case .approval(let a): upsert(&approvals, a)
         case .routine(let r): upsert(&routines, r)
         case .routineRemoved(let id): routines.removeAll { $0.id == id }
         case .memory(let m): upsert(&memories, m)
@@ -471,23 +458,7 @@ final class Store {
 
     /// The approvals this person can decide now: on a server with people, the ones in their inbox
     /// (an agent's go to its person, whoever covers for them, and the admins).
-    var pendingApprovals: [Approval] { approvals.filter { canDecide($0) }.sorted { $0.createdAt > $1.createdAt } }
-    func canDecide(_ a: Approval) -> Bool { a.canDecide(you: you, inbox: inbox) }
-    var pendingProposals: [InboxProposal] {
-        guard isAdmin else { return [] }
-        return (inbox?.proposals ?? []).filter { item in
-            guard item.proposal?.state == nil else { return false }
-            guard let cards = messages[item.messageId]?.run?.proposals, cards.indices.contains(item.index) else { return true }
-            guard let proposal = item.proposal else { return false }
-            return cards[item.index].pending && cards[item.index].matches(proposal)
-        }
-    }
-
-    func review(_ run: Run, in message: Message) -> ProposalReview {
-        _ = revision
-        return ProposalReview(run, messageId: message.id, replacements: index.replacements(for: message),
-                              forwarded: forwarded, admin: isAdmin, team: team)
-    }
+    var pendingApprovals: [Approval] { (inbox?.approvals ?? approvals).filter(\.isPending).sorted { $0.createdAt > $1.createdAt } }
 
     /// Questions agents asked this person (or that wait for their yes to ask someone else).
     var asked: [Question] { (inbox?.questions ?? []).filter { $0.state == "open" }.sorted { $0.createdAt > $1.createdAt } }
@@ -501,7 +472,7 @@ final class Store {
 
     /// Everything that waits on this person.
     var waitingDocuments: [WaitingDocument] { (inbox?.documents ?? []).sorted { $0.updatedAt < $1.updatedAt } }
-    var waitingCount: Int { pendingApprovals.count + pendingProposals.count + asked.count + questions.count + waitingDocuments.count }
+    var waitingCount: Int { pendingApprovals.count + asked.count + questions.count + waitingDocuments.count }
 
     var working: [Message] {
         _ = revision
@@ -577,34 +548,11 @@ final class Store {
     func continueRun(_ message: Message) async { await act("continueRun", ["messageId": .string(message.id)], failed: String(localized: "Não consegui continuar.")) }
 
     /// Throws the server's refusal (or no connection), for the sheet to show and keep what was typed.
-    private func beginDecision(_ a: Approval) throws {
-        guard let current = approvals.first(where: { $0.id == a.id }), current == a, canDecide(current),
-              decidingApprovals.insert(a.id).inserted else { throw Refusal(String(localized: "Essa decisão não está mais disponível.")) }
-    }
-
-    func decide(_ a: Approval, approve: Bool, reason: String? = nil, always: Bool = false, askEach: Bool = false) async throws {
-        try beginDecision(a)
-        defer { decidingApprovals.remove(a.id) }
-        guard let p = a.decision(approve: approve, reason: reason, always: always, askEach: askEach) else {
-            throw Refusal(String(localized: "Essa decisão não está mais disponível."))
-        }
+    func decide(_ a: Approval, approve: Bool, reason: String? = nil, always: Bool = false) async throws {
+        var p: [String: JSON] = ["id": .string(a.id), "decision": .string(approve ? "approved" : "refused")]
+        if always { p["always"] = .bool(true) }
+        if let reason, !reason.isEmpty { p["reason"] = .string(reason) }
         try await request("decideApproval", p)
-    }
-
-    func connectAccount(_ a: Approval, token: String?) async throws -> URL? {
-        try beginDecision(a)
-        defer { decidingApprovals.remove(a.id) }
-        guard var p = a.connectionParams else { throw Refusal(String(localized: "Essa decisão não está mais disponível.")) }
-        if let token {
-            p["token"] = .string(token)
-            try await request("setMyConnectorToken", p)
-            return nil
-        }
-        guard case .object(let back)? = try await request("connectMyAccount", p), let page = back["url"]?.plain else { return nil }
-        guard let url = URL(string: page), ["https", "http"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
-            throw Refusal(String(localized: "Não consegui abrir a página de autorização."))
-        }
-        return url
     }
 
     func setEnabled(_ r: Routine, _ on: Bool) async {
@@ -765,56 +713,11 @@ final class Store {
         go(c.isChannel ? .thread(id, root) : .chat(id))
     }
     func archiveAgent(_ id: String, _ archived: Bool) async throws { try await request("archiveAgent", ["id": .string(id), "archived": .bool(archived)]) }
-    /// Serialize a reply's actions across its inline, batch and inbox cards.
-    private func beginProposal(_ messageId: String) throws {
-        guard decidingProposals.insert(messageId).inserted else { throw Refusal(String(localized: "Aguarde a mudança em andamento.")) }
-    }
-
-    @discardableResult
-    func changeProposal(_ messageId: String, _ action: ProposalAction) async throws -> ProposalsResult? {
-        try beginProposal(messageId)
-        defer { decidingProposals.remove(messageId) }
-        let cards = messages[messageId]?.run?.proposals ?? []
-        func markForwarded(_ index: Int) {
-            guard cards.indices.contains(index), cards[index].forAdmin else { return }
-            forwarded.insert(ProposalAddress(messageId, index, cards[index]))
-        }
-        let params = action.params(messageId)
-        switch action {
-        case .applyAll, .undoAll:
-            let result = try await request(action.method, params, as: ProposalsResult.self)
-            for index in result.forwarded { markForwarded(index) }
-            return result
-        default:
-            do {
-                let result = try await request(action.method, params)
-                if case .apply(let index, _) = action {
-                    guard case .object(let data)? = result else { throw Refusal(String(localized: "Resposta vazia do servidor.")) }
-                    if !isAdmin, data["forwarded"] == .bool(true) { markForwarded(index) }
-                }
-            } catch let refusal as Refusal {
-                // Single-card forwarding is an RPC refusal in the current protocol. Only the
-                // server's explicit acknowledgement counts; connection and other errors surface.
-                guard case .apply(let index, _) = action, !isAdmin, !refusal.offline,
-                      ["Só um admin aplica isso: os admins foram avisados.", "Only an admin can apply this: the admins were told.",
-                       "Bunu yalnızca bir yönetici uygulayabilir: yöneticilere haber verildi."].contains(refusal.why.trimmingCharacters(in: .whitespacesAndNewlines)) else { throw refusal }
-                markForwarded(index)
-            }
-            return nil
-        }
-    }
-
     func createFromDraft(_ messageId: String) async throws -> String? {
-        try beginProposal(messageId)
-        defer { decidingProposals.remove(messageId) }
         guard case .object(let o)? = try await request("createFromDraft", ["messageId": .string(messageId)]) else { return nil }
         return o["conversationId"]?.plain
     }
-    func dismissDraft(_ messageId: String) async throws {
-        try beginProposal(messageId)
-        defer { decidingProposals.remove(messageId) }
-        try await request("settleDraft", ["messageId": .string(messageId)])
-    }
+    func dismissDraft(_ messageId: String) async { await act("settleDraft", ["messageId": .string(messageId)], failed: String(localized: "Não consegui descartar.")) }
     /// The Tuca's conversation: where agents get made by talking.
     func tuca() async throws -> String? {
         guard case .object(let o)? = try await request("ensureTuca") else { return nil }

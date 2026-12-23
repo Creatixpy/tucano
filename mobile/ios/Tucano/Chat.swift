@@ -444,7 +444,7 @@ struct MessageRow: View, Equatable {
                 if text.contains("`/") { CitedFiles(message: message) }
                 if let run = message.run { RunFooter(message: message, run: run) }
                 if let run = message.run, run.ask != nil || !run.asks.isEmpty { AskNotes(message: message, run: run) }
-                if let run = message.run, run.agentDraft != nil || !run.proposals.isEmpty { ProposalGroup(message: message, run: run) }
+                if let d = message.run?.agentDraft { DraftCard(message: message, draft: d) }
                 threadChip
             }
             Spacer(minLength: 28)
@@ -611,11 +611,8 @@ struct RunFooter: View {
                 pill("Parar", "stop.fill", Theme.chip, Theme.text) { Task { await store.stop(message) } }
             }
             if run.question != nil || !run.questions.isEmpty { RunQuestion(message: message, run: run) }
-            // The approval can arrive before the reply stops working or without a run.approvalId.
-            let cards = store.approvals.filter { $0.belongs(to: message) }
-            ForEach(cards) { ApprovalCard(approval: $0) }
-            if run.status == "waiting_approval" && cards.isEmpty {
-                FullAppDecision()
+            if run.status == "waiting_approval", let id = run.approvalId, let a = store.approvals.first(where: { $0.id == id }), a.isPending {
+                ApprovalCard(approval: a)
             }
             if ["failed", "interrupted", "stopped", "limit_reached"].contains(run.status) {
                 VStack(alignment: .leading, spacing: 6) {
